@@ -58,6 +58,27 @@ export function parseCSV(text, delim = detectDelimiter(text)) {
   return rows.filter((r) => r.some((f) => f.trim() !== ''));
 }
 
+// CSV separado por vírgula com valores do tipo "-21,4" sem aspas: a vírgula decimal parte o valor
+// em duas colunas. Quando a linha tem colunas a mais que o cabeçalho, junta "-21" + "4" de volta.
+export function mergeSplitDecimals(rows) {
+  if (rows.length < 2) return rows;
+  const width = rows[0].length;
+  const intPart = /^\s*[-+]?(R\$\s?)?\d{1,3}(\.\d{3})*\s*$|^\s*[-+]?(R\$\s?)?\d+\s*$/;
+  const decPart = /^\d{1,2}-?\s*$/;
+  return rows.map((r, i) => {
+    if (i === 0 || r.length <= width) return r;
+    const out = [...r];
+    let extra = out.length - width;
+    for (let k = 0; k < out.length - 1 && extra > 0; k++) {
+      if (intPart.test(out[k]) && decPart.test(out[k + 1])) {
+        out.splice(k, 2, `${out[k].trim()},${out[k + 1].trim()}`);
+        extra--;
+      }
+    }
+    return out;
+  });
+}
+
 // ───────── interpretação dos valores ─────────
 export function parseDate(s) {
   s = String(s ?? '').trim();
@@ -319,7 +340,9 @@ export async function openImport() {
       if (!file) return;
       try {
         const text = await readText(file);
-        const data = parseCSV(text);
+        const delim = detectDelimiter(text);
+        let data = parseCSV(text, delim);
+        if (delim === ',') data = mergeSplitDecimals(data);
         if (!data.length) throw new Error('Arquivo vazio');
         state.data = data;
         state.fileName = file.name;
