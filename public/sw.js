@@ -1,6 +1,6 @@
 // Service worker: permite instalar o app e abre a "casca" offline.
 // A API (/api) nunca é cacheada — os dados vêm sempre do servidor.
-const CACHE = 'fin-v18';
+const CACHE = 'fin-v19';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/notes.js', '/import.js', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/logo-64.png'];
 
 self.addEventListener('install', (e) => {

@@ -907,7 +907,7 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
   const color = acc?.color || (isCard ? COLORS[2] : COLORS[0]);
   openModal(`
     <form id="af">
-      <h3>${acc ? 'Editar' : 'Novo'} ${isCard ? 'cartão' : 'conta'}</h3>
+      <h3>${acc ? `Editar ${isCard ? 'cartão' : 'conta'}` : (isCard ? 'Novo cartão' : 'Nova conta')}</h3>
       <label>Nome</label>
       <input id="a-name" value="${esc(acc?.name)}" maxlength="60" required placeholder="${isCard ? 'Ex.: Nubank Visa' : 'Ex.: Itaú'}" autofocus>
       <label>Moeda</label>
@@ -987,7 +987,7 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
       try {
         const saved = await api(acc ? `/api/accounts/${acc.id}` : '/api/accounts', { method: acc ? 'PUT' : 'POST', body });
         if (!acc) go(`#/${isCard ? 'cartao' : 'conta'}/${saved.id}`);
-        await afterChange(acc ? 'Salvo' : `${isCard ? 'Cartão' : 'Conta'} criado`);
+        await afterChange(acc ? 'Salvo' : (isCard ? 'Cartão criado' : 'Conta criada'));
       } catch (err) { toast(err.message, true); }
     };
   });
