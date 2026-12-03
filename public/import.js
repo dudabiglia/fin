@@ -7,6 +7,8 @@ const FIELDS = [
   { key: 'date', label: 'Data', required: true, names: ['data', 'date', 'dt', 'data lancamento', 'data do lancamento', 'data da compra', 'data movimento', 'data mov'] },
   { key: 'description', label: 'Descrição', required: true, names: ['descricao', 'description', 'historico', 'lancamento', 'estabelecimento', 'titulo', 'title', 'memo', 'detalhes', 'nome'] },
   { key: 'amount', label: 'Valor', names: ['valor', 'amount', 'value', 'quantia', 'valor (r$)', 'valor r$', 'montante'] },
+  { key: 'foreign', label: 'Valor na moeda (€ / US$)', names: ['valor na moeda', 'valor moeda', 'valor original', 'valor em euro', 'valor em euros', 'valor em dolar', 'valor em dolares', 'valor eur', 'valor usd', 'foreign amount', 'valor estrangeiro'] },
+  { key: 'rate', label: 'Taxa de câmbio', names: ['taxa', 'cambio', 'taxa de cambio', 'taxa cambio', 'cotacao', 'fx', 'rate', 'fx rate'] },
   { key: 'credit', label: 'Valor de entrada', names: ['entrada', 'credito', 'credit', 'entradas', 'creditos'] },
   { key: 'debit', label: 'Valor de saída', names: ['saida', 'debito', 'debit', 'saidas', 'debitos'] },
   { key: 'type', label: 'Tipo (entrada/saída)', names: ['tipo', 'type', 'natureza', 'd/c', 'c/d', 'operacao'] },
@@ -121,6 +123,14 @@ export function parseAmount(s) {
   return neg ? -c : c;
 }
 
+function parseRateStr(s) {
+  let t = String(s ?? '').trim().replace(/R\$|\s/gi, '');
+  if (!t) return null;
+  if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  const n = Number(t);
+  return Number.isFinite(n) && n > 0 ? n : NaN;
+}
+
 function parseType(s) {
   const t = norm(s);
   if (!t) return null;
@@ -170,18 +180,44 @@ function buildRows(state) {
       if (!account) throw new Error('escolha a conta / cartão');
 
       let cents, type = null;
-      if (map.amount != null) {
-        cents = parseAmount(get('amount'));
-        if (Number.isNaN(cents)) throw new Error(`valor inválido "${get('amount')}"`);
+      const fxAcc = d.isFx(account);
+      const useForeignCol = fxAcc && map.foreign != null && get('foreign') !== '';
+
+      // valor principal: em R$ (ou na moeda, numa conta estrangeira sem a coluna "valor na moeda")
+      let main = null;
+      if (map.amount != null && get('amount') !== '') {
+        main = parseAmount(get('amount'));
+        if (Number.isNaN(main)) throw new Error(`valor inválido "${get('amount')}"`);
       } else if (map.credit != null || map.debit != null) {
         const cr = get('credit') ? parseAmount(get('credit')) : 0;
         const db = get('debit') ? parseAmount(get('debit')) : 0;
         if (Number.isNaN(cr) || Number.isNaN(db)) throw new Error('valor inválido');
-        if (cr && !db) { cents = Math.abs(cr); type = 'in'; }
-        else if (db && !cr) { cents = Math.abs(db); type = 'out'; }
-        else throw new Error('preencha entrada ou saída');
-      } else throw new Error('escolha a coluna de valor');
+        if (cr && !db) { main = Math.abs(cr); type = 'in'; }
+        else if (db && !cr) { main = Math.abs(db); type = 'out'; }
+        else if (!useForeignCol) throw new Error('preencha entrada ou saída');
+      } else if (map.amount == null && !useForeignCol) {
+        throw new Error('escolha a coluna de valor');
+      }
+
+      let foreign = null, brl = null, rate = null;
+      if (useForeignCol) {
+        foreign = parseAmount(get('foreign'));
+        if (Number.isNaN(foreign) || foreign === 0) throw new Error(`valor na moeda inválido "${get('foreign')}"`);
+        brl = main != null ? Math.abs(main) : null;
+        cents = foreign;                 // o sinal vem do valor na moeda
+      } else {
+        if (main == null) throw new Error('sem valor');
+        cents = main;
+        if (fxAcc) foreign = main;
+      }
       if (cents === 0) throw new Error('valor zero');
+      if (fxAcc) {
+        if (map.rate != null && get('rate')) {
+          rate = parseRateStr(get('rate'));
+          if (Number.isNaN(rate)) throw new Error(`taxa inválida "${get('rate')}"`);
+        }
+        if (!(brl > 0) && !(rate > 0)) throw new Error(`informe a taxa de câmbio ou o valor em R$ (conta em ${account.currency})`);
+      }
 
       if (map.type != null && get('type')) {
         const t = parseType(get('type'));
@@ -199,8 +235,12 @@ function buildRows(state) {
         if (!iv) throw new Error(`fatura "${get('invoice')}" inválida (use aaaa-mm)`);
         invoice = iv[1].length === 4 ? `${iv[1]}-${iv[2].padStart(2, '0')}` : `${iv[2]}-${iv[1].padStart(2, '0')}`;
       }
+      const fxFields = foreign != null ? {
+        foreign_amount: Math.abs(foreign), fx_rate: rate, currency: account.currency,
+        amount: brl > 0 ? brl : null, preview_brl: brl > 0 ? brl : Math.round(Math.abs(foreign) * rate),
+      } : { amount: Math.abs(cents), preview_brl: Math.abs(cents) };
       rows.push({
-        line, account_id: account.id, account_name: account.name, type, amount: Math.abs(cents),
+        line, account_id: account.id, account_name: account.name, type, ...fxFields,
         description: description.slice(0, 120), category: get('category').slice(0, 40) || null,
         date, invoice, note: get('note').slice(0, 500) || null,
       });
@@ -271,8 +311,9 @@ export async function openImport() {
         `<option value="${i}" ${sel === i ? 'selected' : ''}>${d.esc(state.hasHeader ? (header[i] || `Coluna ${i + 1}`) : `Coluna ${i + 1}`)}${state.hasHeader ? '' : ` (ex.: ${d.esc((state.data[0][i] || '').slice(0, 18))})`}</option>`).join('');
       built = buildRows(state);
       const { rows, errors } = built;
-      const inc = rows.filter((r) => r.type === 'in').reduce((s, r) => s + r.amount, 0);
-      const out = rows.filter((r) => r.type === 'out').reduce((s, r) => s + r.amount, 0);
+      const inc = rows.filter((r) => r.type === 'in').reduce((s, r) => s + r.preview_brl, 0);
+      const out = rows.filter((r) => r.type === 'out').reduce((s, r) => s + r.preview_brl, 0);
+      const fxAcc = d.isFx(acc()) && state.map.account == null;
       const usesAccountCol = state.map.account != null;
 
       box.innerHTML = `
@@ -293,6 +334,7 @@ export async function openImport() {
             <select data-field="${f.key}">${colOpts(state.map[f.key])}</select>`).join('')}
           </div>
         </details>
+        ${fxAcc ? `<div class="hint">Conta em ${d.esc(acc().currency)}: a coluna <b>Valor</b> é lida como valor em ${d.esc(acc().currency)} (ou use a coluna “Valor na moeda” e deixe “Valor” em R$). Cada linha precisa da taxa ou do valor em R$.</div>` : ''}
         <label class="check" style="margin-top:10px"><input type="checkbox" id="im-dup" ${state.skipDup !== false ? 'checked' : ''}> Pular lançamentos que já existem (mesma conta, data, valor e descrição)</label>
         <div class="im-sum">
           <div><b>${rows.length}</b> lançamento${rows.length === 1 ? '' : 's'} pronto${rows.length === 1 ? '' : 's'}${errors.length ? ` · <span class="out"><b>${errors.length}</b> com erro</span>` : ''}</div>
@@ -305,7 +347,9 @@ export async function openImport() {
             <td>${r.date.split('-').reverse().join('/')}</td>
             <td>${d.esc(r.description)}${r.category ? `<small>${d.esc(r.category)}</small>` : ''}</td>
             <td>${d.esc(r.account_name)}</td>
-            <td class="r ${r.type}">${r.type === 'in' ? '+' : '−'} ${d.money(r.amount)}</td></tr>`).join('')}
+            <td class="r ${r.type}">${r.foreign_amount != null
+              ? `${r.type === 'in' ? '+' : '−'} ${d.moneyIn(r.foreign_amount, r.currency)}<small>${d.money(r.preview_brl)}</small>`
+              : `${r.type === 'in' ? '+' : '−'} ${d.money(r.amount)}`}</td></tr>`).join('')}
           </tbody></table>${rows.length > 8 ? `<div class="hint" style="text-align:center">… e mais ${rows.length - 8}</div>` : ''}</div>` : ''}`;
 
       $('#im-acc').onchange = (e) => {
@@ -364,7 +408,7 @@ export async function openImport() {
       try {
         const res = await d.api('/api/import', {
           method: 'POST',
-          body: { rows: built.rows.map(({ account_name, ...r }) => r), skip_duplicates: state.skipDup !== false },
+          body: { rows: built.rows.map(({ account_name, currency, preview_brl, ...r }) => r), skip_duplicates: state.skipDup !== false },
         });
         showResult(modal, res);
       } catch (err) {

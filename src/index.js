@@ -122,6 +122,50 @@ async function getAccount(env, id) {
 }
 
 const SIGNED = "CASE t.type WHEN 'in' THEN t.amount ELSE -t.amount END";
+const SIGNED_F = "CASE t.type WHEN 'in' THEN COALESCE(t.foreign_amount, 0) ELSE -COALESCE(t.foreign_amount, 0) END";
+
+// ───────────────────────── moedas / câmbio ─────────────────────────
+// Contas em EUR ou USD guardam em cada lançamento o valor na moeda (foreign_amount), a taxa
+// (fx_rate = R$ por 1 unidade) e o valor em reais (amount). Os totais do app usam sempre reais.
+const CURRENCIES = ['BRL', 'EUR', 'USD'];
+const isForeign = (acc) => !!acc.currency && acc.currency !== 'BRL';
+const roundRate = (r) => Math.round(r * 1e6) / 1e6;
+const filled = (v) => v !== undefined && v !== null && v !== '';
+
+function parseRate(v) {
+  const n = Number(v);
+  req(Number.isFinite(n) && n > 0 && n < 10000, 'Taxa de câmbio inválida');
+  return n;
+}
+
+// A partir de dois dos três valores (na moeda, taxa, em R$), calcula o terceiro.
+// Se vierem valor em R$ e taxa, o valor em R$ manda (é o que o banco cobrou de fato).
+export function resolveFx(acc, b, cur = null) {
+  if (!isForeign(acc)) return { amount: b.amount ?? cur?.amount, foreign_amount: null, fx_rate: null };
+  const sameAcc = cur && cur.account_id === acc.id && cur.foreign_amount != null;
+  const f = filled(b.foreign_amount) ? cents(b.foreign_amount, `Valor em ${acc.currency}`)
+    : sameAcc ? cur.foreign_amount : null;
+  req(f != null, `Informe o valor em ${acc.currency}`);
+  let amount, rate;
+  if (filled(b.amount)) {
+    amount = cents(b.amount, 'Valor em R$');
+    rate = filled(b.fx_rate) && Math.abs(Math.round(f * parseRate(b.fx_rate)) - amount) <= 1
+      ? parseRate(b.fx_rate) : roundRate(amount / f);
+  } else if (filled(b.fx_rate)) {
+    rate = parseRate(b.fx_rate);
+    amount = Math.round(f * rate);
+  } else if (sameAcc && !filled(b.foreign_amount)) {
+    rate = cur.fx_rate;          // nada de valor mudou: mantém exatamente o que estava
+    amount = cur.amount;
+  } else if (sameAcc && cur.fx_rate) {
+    rate = cur.fx_rate;          // mudou só o valor na moeda: usa a mesma taxa
+    amount = Math.round(f * rate);
+  } else {
+    throw new HttpError(400, 'Informe a taxa de câmbio ou o valor em R$');
+  }
+  req(amount > 0, 'Valor em R$ precisa ser maior que zero');
+  return { amount, foreign_amount: f, fx_rate: rate };
+}
 
 // ───────────────────────── rotas ─────────────────────────
 
@@ -168,22 +212,26 @@ async function listAccounts(env, today) {
   const { results: rows } = await env.DB.prepare(
     `SELECT a.*,
        COALESCE(SUM(CASE WHEN t.date <= ?1 THEN ${SIGNED} END), 0) AS sum_today,
-       COALESCE(SUM(${SIGNED}), 0) AS sum_all
+       COALESCE(SUM(${SIGNED}), 0) AS sum_all,
+       COALESCE(SUM(CASE WHEN t.date <= ?1 THEN ${SIGNED_F} END), 0) AS sum_today_f,
+       COALESCE(SUM(${SIGNED_F}), 0) AS sum_all_f
      FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
      GROUP BY a.id
      ORDER BY a.archived, a.kind, a.name COLLATE NOCASE`
   ).bind(today).all();
 
   const { results: inv } = await env.DB.prepare(
-    `SELECT t.account_id, t.invoice, SUM(CASE t.type WHEN 'out' THEN t.amount ELSE -t.amount END) AS total
+    `SELECT t.account_id, t.invoice, SUM(CASE t.type WHEN 'out' THEN t.amount ELSE -t.amount END) AS total,
+       SUM(CASE t.type WHEN 'out' THEN COALESCE(t.foreign_amount, 0) ELSE -COALESCE(t.foreign_amount, 0) END) AS total_f
      FROM transactions t JOIN accounts a ON a.id = t.account_id
      WHERE a.kind = 'card' AND t.invoice IS NOT NULL
      GROUP BY t.account_id, t.invoice`
   ).all();
 
   return rows.map((a) => {
+    const fx = isForeign(a);
     const base = {
-      id: a.id, name: a.name, kind: a.kind, color: a.color, archived: !!a.archived,
+      id: a.id, name: a.name, kind: a.kind, color: a.color, archived: !!a.archived, currency: a.currency || 'BRL',
     };
     if (a.kind === 'bank') {
       return {
@@ -191,21 +239,28 @@ async function listAccounts(env, today) {
         initial_balance: a.initial_balance,
         balance: a.initial_balance + a.sum_today,
         projected_balance: a.initial_balance + a.sum_all,
+        ...(fx ? {
+          initial_balance_foreign: a.initial_balance_foreign,
+          balance_foreign: a.initial_balance_foreign + a.sum_today_f,
+          projected_balance_foreign: a.initial_balance_foreign + a.sum_all_f,
+        } : {}),
       };
     }
     const current = today.slice(0, 7); // resumos mostram sempre a fatura do mês atual
-    const curTotal = inv.find((i) => i.account_id === a.id && i.invoice === current)?.total ?? 0;
+    const curInv = inv.find((i) => i.account_id === a.id && i.invoice === current);
     const outstanding = -a.sum_all;
+    const outstandingF = -a.sum_all_f;
     return {
       ...base,
-      credit_limit: a.credit_limit,
+      credit_limit: a.credit_limit,     // na moeda do cartão
       closing_day: a.closing_day,
       due_day: a.due_day,
       current_invoice: current,
-      current_invoice_total: curTotal,
+      current_invoice_total: curInv?.total ?? 0,
       ...invoiceDates(current, a.closing_day, a.due_day),
       outstanding,
-      available_limit: a.credit_limit != null ? a.credit_limit - outstanding : null,
+      available_limit: a.credit_limit != null ? a.credit_limit - (fx ? outstandingF : outstanding) : null,
+      ...(fx ? { current_invoice_total_foreign: curInv?.total_f ?? 0, outstanding_foreign: outstandingF } : {}),
     };
   });
 }
@@ -215,13 +270,25 @@ async function saveAccount(env, id, b) {
   const kind = existing ? existing.kind : b.kind;
   req(kind === 'bank' || kind === 'card', 'Tipo deve ser "bank" ou "card"');
 
+  let currency = existing ? (existing.currency || 'BRL') : (b.currency || 'BRL');
+  if (existing && filled(b.currency) && b.currency !== currency) {
+    const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?').bind(existing.id).first();
+    req(!used.n, 'Não dá para trocar a moeda de uma conta que já tem lançamentos');
+    currency = b.currency;
+  }
+  req(CURRENCIES.includes(currency), 'Moeda deve ser BRL, EUR ou USD');
   const name = str(b.name, 'Nome', { required: true, max: 60 });
   const color = str(b.color, 'Cor', { max: 20 });
   const archived = b.archived ? 1 : 0;
-  let initial = 0, limit = null, closing = null, due = null;
+  let initial = 0, initialF = 0, limit = null, closing = null, due = null;
   if (kind === 'bank') {
     initial = b.initial_balance == null || b.initial_balance === '' ? 0
       : cents(b.initial_balance, 'Saldo inicial', { allowNegative: true });
+    if (currency !== 'BRL') {
+      initialF = filled(b.initial_balance_foreign)
+        ? cents(b.initial_balance_foreign, `Saldo inicial em ${currency}`, { allowNegative: true }) : 0;
+      if (!filled(b.initial_balance) && filled(b.initial_fx_rate)) initial = Math.round(initialF * parseRate(b.initial_fx_rate));
+    }
   } else {
     limit = b.credit_limit == null || b.credit_limit === '' ? null : cents(b.credit_limit, 'Limite', { allowZero: true });
     closing = day(b.closing_day, 'Dia de fechamento');
@@ -230,14 +297,15 @@ async function saveAccount(env, id, b) {
 
   if (existing) {
     await env.DB.prepare(
-      `UPDATE accounts SET name=?, color=?, archived=?, initial_balance=?, credit_limit=?, closing_day=?, due_day=? WHERE id=?`
-    ).bind(name, color, archived, initial, limit, closing, due, existing.id).run();
+      `UPDATE accounts SET name=?, color=?, archived=?, initial_balance=?, credit_limit=?, closing_day=?, due_day=?,
+         currency=?, initial_balance_foreign=? WHERE id=?`
+    ).bind(name, color, archived, initial, limit, closing, due, currency, initialF, existing.id).run();
     return getAccount(env, existing.id);
   }
   const res = await env.DB.prepare(
-    `INSERT INTO accounts (name, kind, color, archived, initial_balance, credit_limit, closing_day, due_day)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(name, kind, color, archived, initial, limit, closing, due).run();
+    `INSERT INTO accounts (name, kind, color, archived, initial_balance, credit_limit, closing_day, due_day, currency, initial_balance_foreign)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(name, kind, color, archived, initial, limit, closing, due, currency, initialF).run();
   return getAccount(env, res.meta.last_row_id);
 }
 
@@ -259,19 +327,30 @@ async function statement(env, id, url) {
   const to = `${month}-${pad(daysInMonth(month))}`;
 
   const before = await env.DB.prepare(
-    `SELECT COALESCE(SUM(${SIGNED}), 0) AS s FROM transactions t WHERE t.account_id = ? AND t.date < ?`
+    `SELECT COALESCE(SUM(${SIGNED}), 0) AS s, COALESCE(SUM(${SIGNED_F}), 0) AS sf
+     FROM transactions t WHERE t.account_id = ? AND t.date < ?`
   ).bind(acc.id, from).first();
   const { results } = await env.DB.prepare(
     `SELECT * FROM transactions WHERE account_id = ? AND date BETWEEN ? AND ? ORDER BY date, id`
   ).bind(acc.id, from, to).all();
 
   const opening = acc.kind === 'bank' ? acc.initial_balance + before.s : before.s;
+  const openingF = acc.kind === 'bank' ? (acc.initial_balance_foreign || 0) + before.sf : before.sf;
   let running = opening, income = 0, expense = 0;
+  let runningF = openingF, incomeF = 0, expenseF = 0;
   const items = results.map((t) => {
-    if (t.type === 'in') { running += t.amount; income += t.amount; } else { running -= t.amount; expense += t.amount; }
-    return { ...t, running_balance: running };
+    const f = t.foreign_amount || 0;
+    if (t.type === 'in') { running += t.amount; income += t.amount; runningF += f; incomeF += f; }
+    else { running -= t.amount; expense += t.amount; runningF -= f; expenseF += f; }
+    return { ...t, running_balance: running, ...(isForeign(acc) ? { running_balance_foreign: runningF } : {}) };
   });
-  return { account: acc, month, opening_balance: opening, income, expense, closing_balance: running, items: items.reverse() };
+  return {
+    account: acc, month, opening_balance: opening, income, expense, closing_balance: running,
+    ...(isForeign(acc) ? {
+      opening_balance_foreign: openingF, income_foreign: incomeF, expense_foreign: expenseF, closing_balance_foreign: runningF,
+    } : {}),
+    items: items.reverse(),
+  };
 }
 
 // Fatura de um cartão
@@ -285,15 +364,20 @@ async function invoice(env, id, url) {
   ).bind(acc.id, inv).all();
 
   let purchases = 0, credits = 0, payments = 0;
+  let purchasesF = 0, creditsF = 0, paymentsF = 0;
   for (const t of results) {
-    if (t.type === 'out') purchases += t.amount;
-    else if (t.transfer) payments += t.amount;
-    else credits += t.amount;
+    const f = t.foreign_amount || 0;
+    if (t.type === 'out') { purchases += t.amount; purchasesF += f; }
+    else if (t.transfer) { payments += t.amount; paymentsF += f; }
+    else { credits += t.amount; creditsF += f; }
   }
   const total = purchases - credits - payments;
   const out = await env.DB.prepare(
-    `SELECT COALESCE(SUM(CASE type WHEN 'out' THEN amount ELSE -amount END), 0) AS s FROM transactions WHERE account_id = ?`
+    `SELECT COALESCE(SUM(CASE type WHEN 'out' THEN amount ELSE -amount END), 0) AS s,
+            COALESCE(SUM(CASE type WHEN 'out' THEN COALESCE(foreign_amount, 0) ELSE -COALESCE(foreign_amount, 0) END), 0) AS sf
+     FROM transactions WHERE account_id = ?`
   ).bind(acc.id).first();
+  const fx = isForeign(acc);
 
   return {
     account: acc,
@@ -304,7 +388,11 @@ async function invoice(env, id, url) {
     total,
     paid: purchases - credits > 0 && total <= 0,
     outstanding: out.s,
-    available_limit: acc.credit_limit != null ? acc.credit_limit - out.s : null,
+    available_limit: acc.credit_limit != null ? acc.credit_limit - (fx ? out.sf : out.s) : null,
+    ...(fx ? {
+      purchases_foreign: purchasesF, credits_foreign: creditsF, payments_foreign: paymentsF,
+      amount_due_foreign: purchasesF - creditsF, total_foreign: purchasesF - creditsF - paymentsF, outstanding_foreign: out.sf,
+    } : {}),
     items: results,
   };
 }
@@ -313,7 +401,7 @@ async function invoice(env, id, url) {
 
 async function getTransaction(env, id) {
   const t = await env.DB.prepare(
-    `SELECT t.*, a.name AS account_name, a.kind AS account_kind FROM transactions t
+    `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.currency AS account_currency FROM transactions t
      JOIN accounts a ON a.id = t.account_id WHERE t.id = ?`
   ).bind(Number(id)).first();
   if (!t) throw new HttpError(404, 'Lançamento não encontrado');
@@ -337,7 +425,8 @@ function validateTx(b) {
 
 async function createTransaction(env, b) {
   const acc = await getAccount(env, b.account_id);
-  const t = validateTx(b);
+  const fx = resolveFx(acc, b);
+  const t = validateTx({ ...b, amount: fx.amount });
   const n = b.installments == null || b.installments === '' ? 1 : Number(b.installments);
   req(Number.isInteger(n) && n >= 1 && n <= 72, 'Parcelas deve ser entre 1 e 72');
 
@@ -347,17 +436,21 @@ async function createTransaction(env, b) {
   const per = Math.floor(t.amount / n);
   req(per > 0, 'Valor pequeno demais para o número de parcelas');
   const first = t.amount - per * (n - 1);
+  const perF = fx.foreign_amount != null ? Math.floor(fx.foreign_amount / n) : null;
+  const firstF = perF != null ? fx.foreign_amount - perF * (n - 1) : null;
 
   const stmts = [];
   for (let k = 0; k < n; k++) {
     stmts.push(env.DB.prepare(
-      `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, installment, installments, note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, installment, installments, note,
+         foreign_amount, fx_rate)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       acc.id, t.type, k === 0 ? first : per, t.description, t.category,
       isCard ? t.date : addMonthsToDate(t.date, k),
       isCard ? addMonths(baseInvoice, k) : null,
-      groupId, n > 1 ? k + 1 : null, n > 1 ? n : null, t.note
+      groupId, n > 1 ? k + 1 : null, n > 1 ? n : null, t.note,
+      perF != null ? (k === 0 ? firstF : perF) : null, fx.fx_rate
     ));
   }
   const res = await env.DB.batch(stmts);
@@ -368,7 +461,8 @@ async function updateTransaction(env, id, b) {
   const cur = await getTransaction(env, id);
   req(!cur.transfer, 'Transferências não podem ser editadas; exclua e crie de novo');
   const acc = await getAccount(env, b.account_id ?? cur.account_id);
-  const t = validateTx({ ...cur, ...b });
+  const fx = resolveFx(acc, isForeign(acc) ? b : { ...cur, ...b }, cur);
+  const t = validateTx({ ...cur, ...b, amount: fx.amount });
   let inv = null;
   if (acc.kind === 'card') {
     const dateChanged = b.date && b.date !== cur.date;
@@ -376,8 +470,9 @@ async function updateTransaction(env, id, b) {
       || invoiceFor(t.date, acc.closing_day, acc.due_day);
   }
   await env.DB.prepare(
-    `UPDATE transactions SET account_id=?, type=?, amount=?, description=?, category=?, date=?, invoice=?, note=? WHERE id=?`
-  ).bind(acc.id, t.type, t.amount, t.description, t.category, t.date, inv, t.note, cur.id).run();
+    `UPDATE transactions SET account_id=?, type=?, amount=?, description=?, category=?, date=?, invoice=?, note=?,
+       foreign_amount=?, fx_rate=? WHERE id=?`
+  ).bind(acc.id, t.type, t.amount, t.description, t.category, t.date, inv, t.note, fx.foreign_amount, fx.fx_rate, cur.id).run();
   return getTransaction(env, cur.id);
 }
 
@@ -403,12 +498,21 @@ async function createTransfer(env, b) {
     || (to.kind === 'card' ? `Pagamento fatura ${to.name}` : `Transferência ${from.name} → ${to.name}`);
   const invFor = (acc) => acc.kind === 'card'
     ? (b.invoice || invoiceFor(b.date, acc.closing_day, acc.due_day)) : null;
+  // lado em moeda estrangeira: quanto saiu/chegou na moeda; a taxa sai do valor em R$
+  const fxSide = (acc, key) => {
+    if (!isForeign(acc)) return [null, null];
+    req(filled(b[key]), `Informe o valor em ${acc.currency} ${key.startsWith('to') ? 'recebido' : 'enviado'}`);
+    const f = cents(b[key], `Valor em ${acc.currency}`);
+    return [f, roundRate(amount / f)];
+  };
+  const [fromF, fromRate] = fxSide(from, 'from_foreign_amount');
+  const [toF, toRate] = fxSide(to, 'to_foreign_amount');
   const groupId = crypto.randomUUID();
-  const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, transfer)
-               VALUES (?, ?, ?, ?, 'Transferência', ?, ?, ?, 1)`;
+  const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, transfer, foreign_amount, fx_rate)
+               VALUES (?, ?, ?, ?, 'Transferência', ?, ?, ?, 1, ?, ?)`;
   await env.DB.batch([
-    env.DB.prepare(sql).bind(from.id, 'out', amount, description, b.date, invFor(from), groupId),
-    env.DB.prepare(sql).bind(to.id, 'in', amount, description, b.date, invFor(to), groupId),
+    env.DB.prepare(sql).bind(from.id, 'out', amount, description, b.date, invFor(from), groupId, fromF, fromRate),
+    env.DB.prepare(sql).bind(to.id, 'in', amount, description, b.date, invFor(to), groupId, toF, toRate),
   ]);
   return { ok: true, group_id: groupId };
 }
@@ -439,7 +543,7 @@ async function searchTransactions(env, url) {
 
   const [list, totals] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.color AS account_color
+      `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.color AS account_color, a.currency AS account_currency
        FROM transactions t JOIN accounts a ON a.id = t.account_id ${w}
        ORDER BY t.date DESC, t.id DESC LIMIT ? OFFSET ?`
     ).bind(...args, limit, offset),
@@ -681,7 +785,7 @@ async function authRoute(request, env, url) {
 const MAX_IMPORT_ROWS = 5000;
 const IMPORT_CHUNK = 400;   // linhas por comando (o JSON vai como um único parâmetro)
 
-const dupKey = (r) => `${r.account_id}|${r.date}|${r.type}|${r.amount}|${String(r.description).trim().toLowerCase()}`;
+const dupKey = (r) => `${r.account_id}|${r.date}|${r.type}|${r.foreign_amount ?? r.amount}|${String(r.description).trim().toLowerCase()}`;
 
 async function importTransactions(env, b) {
   const rows = b.rows;
@@ -697,9 +801,11 @@ async function importTransactions(env, b) {
     try {
       const acc = byId.get(Number(raw.account_id));
       if (!acc) throw new HttpError(400, 'Conta ou cartão não encontrado');
-      const t = validateTx(raw);
+      const fx = resolveFx(acc, raw);
+      const t = validateTx({ ...raw, amount: fx.amount });
       clean.push({
-        account_id: acc.id, type: t.type, amount: t.amount, description: t.description,
+        account_id: acc.id, type: t.type, amount: t.amount, foreign_amount: fx.foreign_amount, fx_rate: fx.fx_rate,
+        description: t.description,
         category: t.category, date: t.date, note: t.note,
         invoice: acc.kind === 'card' ? (t.invoice || invoiceFor(t.date, acc.closing_day, acc.due_day)) : null,
         line: raw.line ?? i + 1,
@@ -720,7 +826,7 @@ async function importTransactions(env, b) {
     const ids = [...new Set(clean.map((r) => r.account_id))];
     const dates = clean.map((r) => r.date).sort();
     const { results: existing } = await env.DB.prepare(
-      `SELECT account_id, date, type, amount, description FROM transactions
+      `SELECT account_id, date, type, amount, foreign_amount, description FROM transactions
        WHERE account_id IN (${ids.map(() => '?').join(',')}) AND date BETWEEN ? AND ?`
     ).bind(...ids, dates[0], dates[dates.length - 1]).all();
     const counts = new Map();
@@ -735,10 +841,12 @@ async function importTransactions(env, b) {
 
   const importId = crypto.randomUUID();
   if (toInsert.length) {
-    const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, note, import_id)
+    const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, note, import_id,
+        foreign_amount, fx_rate)
       SELECT json_extract(value, '$.account_id'), json_extract(value, '$.type'), json_extract(value, '$.amount'),
              json_extract(value, '$.description'), json_extract(value, '$.category'), json_extract(value, '$.date'),
-             json_extract(value, '$.invoice'), json_extract(value, '$.note'), ?
+             json_extract(value, '$.invoice'), json_extract(value, '$.note'), ?,
+             json_extract(value, '$.foreign_amount'), json_extract(value, '$.fx_rate')
       FROM json_each(?) ORDER BY CAST(key AS INTEGER)`;
     const stmts = [];
     for (let i = 0; i < toInsert.length; i += IMPORT_CHUNK) {
