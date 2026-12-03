@@ -228,3 +228,65 @@ test('post-its', async () => {
   await assert.rejects(api('DELETE', `/api/notes/${n.id}`), (e) => e.status === 404);
   assert.equal((await api('GET', '/api/notes')).length, 1);
 });
+
+test('importação de CSV', async () => {
+  const env = { DB: createD1(MIG) };
+  const api = client(env);
+  await api('POST', '/api/auth/setup', { password: 'minha-senha-123' });
+  const bank = await api('POST', '/api/accounts', { name: 'Nubank', kind: 'bank' });
+  const card = await api('POST', '/api/accounts', { name: 'Visa', kind: 'card', closing_day: 30, due_day: 9 });
+
+  // já existe um lançamento igual a uma das linhas
+  await api('POST', '/api/transactions', { account_id: bank.id, type: 'out', amount: 1890, description: 'Padaria', date: '2026-11-03' });
+
+  const rows = [
+    { line: 2, account_id: bank.id, type: 'out', amount: 1890, description: 'padaria ', date: '2026-11-03' },   // duplicado
+    { line: 3, account_id: bank.id, type: 'out', amount: 1890, description: 'Padaria', date: '2026-11-03' },    // 2º igual no CSV: entra
+    { line: 4, account_id: bank.id, type: 'in', amount: 500000, description: 'Salário', category: 'Salário', date: '2026-11-05' },
+    { line: 5, account_id: card.id, type: 'out', amount: 4990, description: 'Netflix', category: 'Assinaturas', date: '2026-11-30' },
+    { line: 6, account_id: card.id, type: 'out', amount: 12000, description: 'Loja', date: '2026-11-10', invoice: '2027-01' },
+  ];
+  const r = await api('POST', '/api/import', { rows });
+  assert.equal(r.inserted, 4);
+  assert.equal(r.skipped, 1);
+  assert.match(r.import_id, /^[0-9a-f-]{36}$/);
+
+  const all = await api('GET', '/api/transactions');
+  assert.equal(all.count, 5);
+  const net = all.items.find((t) => t.description === 'Netflix');
+  assert.equal(net.invoice, '2026-12');          // calculada pelo fechamento (30/11 → dezembro)
+  assert.equal(all.items.find((t) => t.description === 'Loja').invoice, '2027-01');   // respeita a fatura do CSV
+  assert.equal(all.items.find((t) => t.description === 'Salário').category, 'Salário');
+
+  // reimportar o mesmo arquivo não duplica nada
+  const again = await api('POST', '/api/import', { rows });
+  assert.equal(again.inserted, 0);
+  assert.equal(again.skipped, 5);
+  assert.equal(again.import_id, null);
+
+  // sem pular duplicados, entra tudo
+  const forced = await api('POST', '/api/import', { rows: rows.slice(0, 1), skip_duplicates: false });
+  assert.equal(forced.inserted, 1);
+
+  // erros: nada é gravado, e as linhas com problema são informadas
+  await assert.rejects(api('POST', '/api/import', { rows: [
+    { line: 2, account_id: bank.id, type: 'out', amount: 100, description: 'ok', date: '2026-11-01' },
+    { line: 3, account_id: bank.id, type: 'out', amount: 0, description: 'zero', date: '2026-11-01' },
+    { line: 4, account_id: 999, type: 'out', amount: 100, description: 'x', date: '2026-11-01' },
+    { line: 5, account_id: bank.id, type: 'out', amount: 100, description: 'data', date: '01/11/2026' },
+  ] }), /3 linhas com erro/);
+  assert.equal((await api('GET', '/api/transactions')).count, 6);
+  await assert.rejects(api('POST', '/api/import', { rows: [] }), /Nenhuma linha/);
+
+  // importação grande (vários lotes)
+  const big = Array.from({ length: 1234 }, (_, i) => ({ account_id: bank.id, type: 'out', amount: 100 + i, description: `Item ${i}`, date: '2026-10-15' }));
+  const bigR = await api('POST', '/api/import', { rows: big });
+  assert.equal(bigR.inserted, 1234);
+  assert.equal((await api('GET', '/api/transactions?q=Item%201233')).items[0].amount, 1333);
+
+  // desfazer
+  const undo = await api('DELETE', `/api/imports/${bigR.import_id}`);
+  assert.equal(undo.deleted, 1234);
+  await assert.rejects(api('DELETE', `/api/imports/${bigR.import_id}`), (e) => e.status === 404);
+  assert.equal((await api('GET', '/api/transactions')).count, 6);
+});

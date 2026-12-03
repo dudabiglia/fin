@@ -1,6 +1,7 @@
 // fin — frontend (JavaScript puro, sem build)
 
 import { initNotes, loadNotes, clearNotes, newNote } from './notes.js';
+import { initImport, openImport } from './import.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -74,7 +75,7 @@ async function api(path, { method = 'GET', body } = {}) {
     showAuth(true);
     throw new Error('Sessão expirada. Entre de novo.');
   }
-  if (!res.ok) throw new Error(data.error || `Erro ${res.status}`);
+  if (!res.ok) { const err = new Error(data.error || `Erro ${res.status}`); err.data = data; throw err; }
   return data;
 }
 
@@ -305,6 +306,7 @@ async function renderSidebar(path = parseHash().path) {
     <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="card"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Novo cartão</a>
     <div class="sb-foot">
       <a class="sb-link" href="#" data-sb-note><i class="ph-light ph-note-pencil sb-ic" aria-hidden="true"></i>Novo post-it</a>
+      <a class="sb-link" href="#" data-sb-import><i class="ph-light ph-upload-simple sb-ic" aria-hidden="true"></i>Importar CSV</a>
       <a class="sb-link" href="#" data-sb-transfer><i class="ph-light ph-arrows-left-right sb-ic" aria-hidden="true"></i>Transferência</a>
       <a class="sb-link" href="/api/export" download="financas-backup.json"><i class="ph-light ph-download-simple sb-ic" aria-hidden="true"></i>Baixar backup</a>
       <a class="sb-link" href="#" data-sb-pass><i class="ph-light ph-key sb-ic" aria-hidden="true"></i>Alterar senha</a>
@@ -321,6 +323,7 @@ async function renderSidebar(path = parseHash().path) {
     b.onclick = (e) => { e.preventDefault(); toggleMenu(false); accountForm(null, b.dataset.sbNew); };
   });
   sidebar.querySelector('[data-sb-note]').onclick = (e) => { e.preventDefault(); toggleMenu(false); newNote(); };
+  sidebar.querySelector('[data-sb-import]').onclick = (e) => { e.preventDefault(); toggleMenu(false); openImport(); };
   sidebar.querySelector('[data-sb-transfer]').onclick = (e) => { e.preventDefault(); toggleMenu(false); transferForm(); };
 }
 $('#menu').onclick = () => toggleMenu(!sidebar.classList.contains('open'));
@@ -913,6 +916,11 @@ systemDark.addEventListener('change', paintThemeButton);
 paintThemeButton();
 
 initNotes({ api, ask, icon, toast });
+initImport({
+  api, ask, toast, money, esc, openModal, afterChange, ensureAccounts, accountOptions,
+  accounts: () => state.accounts || [],
+  currentAccountId: () => state.ctx.account_id,
+});
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

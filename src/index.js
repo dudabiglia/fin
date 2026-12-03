@@ -150,6 +150,8 @@ async function route(request, env, url) {
   if (p === '/api/transfers' && m === 'POST') return json(await createTransfer(env, await readBody(request)), 201);
   if (p === '/api/categories' && m === 'GET') return json(await categories(env));
   if (p === '/api/export' && m === 'GET') return json(await exportAll(env));
+  if (p === '/api/import' && m === 'POST') return await importTransactions(env, await readBody(request));
+  if ((r = p.match(/^\/api\/imports\/([0-9a-f-]{36})$/)) && m === 'DELETE') return json(await undoImport(env, r[1]));
   if (p === '/api/notes' && m === 'GET') return json(await listNotes(env));
   if (p === '/api/notes' && m === 'POST') return json(await saveNote(env, null, await readBody(request)), 201);
   if ((r = p.match(/^\/api\/notes\/(\d+)$/))) {
@@ -670,4 +672,86 @@ async function authRoute(request, env, url) {
   }
 
   throw new HttpError(404, 'Rota não encontrada');
+}
+
+// ───────────────────────── importação de CSV ─────────────────────────
+// O app lê o CSV no navegador e envia as linhas já interpretadas. Aqui validamos tudo,
+// pulamos o que já existe no banco (se pedido) e gravamos numa única importação.
+
+const MAX_IMPORT_ROWS = 5000;
+const IMPORT_CHUNK = 400;   // linhas por comando (o JSON vai como um único parâmetro)
+
+const dupKey = (r) => `${r.account_id}|${r.date}|${r.type}|${r.amount}|${String(r.description).trim().toLowerCase()}`;
+
+async function importTransactions(env, b) {
+  const rows = b.rows;
+  req(Array.isArray(rows) && rows.length > 0, 'Nenhuma linha para importar');
+  req(rows.length <= MAX_IMPORT_ROWS, `Máximo de ${MAX_IMPORT_ROWS} linhas por importação`);
+
+  const { results: accs } = await env.DB.prepare('SELECT * FROM accounts').all();
+  const byId = new Map(accs.map((a) => [a.id, a]));
+
+  const clean = [];
+  const errors = [];
+  rows.forEach((raw, i) => {
+    try {
+      const acc = byId.get(Number(raw.account_id));
+      if (!acc) throw new HttpError(400, 'Conta ou cartão não encontrado');
+      const t = validateTx(raw);
+      clean.push({
+        account_id: acc.id, type: t.type, amount: t.amount, description: t.description,
+        category: t.category, date: t.date, note: t.note,
+        invoice: acc.kind === 'card' ? (t.invoice || invoiceFor(t.date, acc.closing_day, acc.due_day)) : null,
+        line: raw.line ?? i + 1,
+      });
+    } catch (e) {
+      errors.push({ line: raw?.line ?? i + 1, error: e.message });
+    }
+  });
+  if (errors.length) {
+    return json({ error: `${errors.length} linha${errors.length === 1 ? '' : 's'} com erro. Nada foi importado.`, errors: errors.slice(0, 50) }, 400);
+  }
+
+  // Duplicados: compara com o que já existe no banco (mesma conta, data, tipo, valor e descrição).
+  // Linhas repetidas dentro do próprio CSV são mantidas, a menos que o banco já tenha a mesma quantidade.
+  let toInsert = clean;
+  let skipped = 0;
+  if (b.skip_duplicates !== false) {
+    const ids = [...new Set(clean.map((r) => r.account_id))];
+    const dates = clean.map((r) => r.date).sort();
+    const { results: existing } = await env.DB.prepare(
+      `SELECT account_id, date, type, amount, description FROM transactions
+       WHERE account_id IN (${ids.map(() => '?').join(',')}) AND date BETWEEN ? AND ?`
+    ).bind(...ids, dates[0], dates[dates.length - 1]).all();
+    const counts = new Map();
+    for (const e of existing) counts.set(dupKey(e), (counts.get(dupKey(e)) || 0) + 1);
+    toInsert = clean.filter((r) => {
+      const k = dupKey(r);
+      const c = counts.get(k) || 0;
+      if (c > 0) { counts.set(k, c - 1); skipped++; return false; }
+      return true;
+    });
+  }
+
+  const importId = crypto.randomUUID();
+  if (toInsert.length) {
+    const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, note, import_id)
+      SELECT json_extract(value, '$.account_id'), json_extract(value, '$.type'), json_extract(value, '$.amount'),
+             json_extract(value, '$.description'), json_extract(value, '$.category'), json_extract(value, '$.date'),
+             json_extract(value, '$.invoice'), json_extract(value, '$.note'), ?
+      FROM json_each(?) ORDER BY CAST(key AS INTEGER)`;
+    const stmts = [];
+    for (let i = 0; i < toInsert.length; i += IMPORT_CHUNK) {
+      const chunk = toInsert.slice(i, i + IMPORT_CHUNK).map(({ line, ...r }) => r);
+      stmts.push(env.DB.prepare(sql).bind(importId, JSON.stringify(chunk)));
+    }
+    await env.DB.batch(stmts);
+  }
+  return json({ import_id: toInsert.length ? importId : null, inserted: toInsert.length, skipped }, 201);
+}
+
+async function undoImport(env, id) {
+  const r = await env.DB.prepare('DELETE FROM transactions WHERE import_id = ?').bind(id).run();
+  if (!r.meta.changes) throw new HttpError(404, 'Importação não encontrada (talvez já tenha sido desfeita)');
+  return { ok: true, deleted: r.meta.changes };
 }

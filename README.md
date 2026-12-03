@@ -10,6 +10,8 @@
 - **Busca**: por texto, conta, tipo, categoria e período, com totais de entradas e saídas.
 - **Transferências** entre contas. Elas não entram como receita nem como despesa.
 - **Backup**: exporta todos os dados em JSON (link no rodapé da tela inicial).
+- **Importar CSV**: importa lançamentos de extratos e faturas (datas `dd/mm/aaaa` ou `aaaa-mm-dd`, valores `1.234,56` ou `1234.56`, arquivos UTF-8 ou Latin-1). Mostra uma prévia, pula o que já existe no banco e permite desfazer a importação.
+- **Post-its**: anotações flutuantes que podem ser movidas, redimensionadas e minimizadas.
 
 Como as faturas funcionam: cada fatura leva o nome do **mês em que fecha**. Uma compra feita **a partir do dia de fechamento** entra na fatura do mês seguinte. Exemplo: num cartão que fecha no dia 30 e vence no dia 9, a fatura de novembro fecha em 30/11 e vence em 09/12. Os resumos mostram sempre a fatura do mês atual. Ao lançar, dá para escolher outra fatura manualmente.
 

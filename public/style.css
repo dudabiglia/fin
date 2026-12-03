@@ -315,3 +315,22 @@ body.sel-mode #toast { bottom: calc(130px + var(--bottom)); }
 .postit.min { height: auto !important; }
 .postit.min .pi-text, .postit.min .pi-resize { display: none; }
 body.locked #postits { display: none; }
+
+/* importação de CSV */
+dialog.wide { width: min(720px, 100%); }
+.import-form input[type=file] { padding: 8px; }
+.im-map { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.im-map summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+.im-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 6px 10px; align-items: center; margin-top: 8px; }
+.im-grid label { margin: 0; }
+.im-grid select { padding: 7px 10px; }
+.im-sum { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; background: var(--bg); border-radius: 10px; padding: 10px 12px; margin-top: 12px; font-size: 14px; }
+.im-errors { margin-top: 8px; font-size: 13px; color: var(--out); background: rgba(217,48,37,.07); border-radius: 10px; padding: 8px 12px; max-height: 140px; overflow: auto; }
+.im-preview { margin-top: 10px; overflow-x: auto; }
+.im-preview table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.im-preview th { text-align: left; color: var(--muted); font-weight: 600; font-size: 12px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+.im-preview td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.im-preview td small { display: block; color: var(--muted); font-size: 12px; }
+.im-preview .r { text-align: right; white-space: nowrap; font-weight: 600; }
+.im-done { text-align: center; padding: 18px 0 6px; font-size: 16px; }
+.im-done i { font-size: 48px; color: var(--brand); display: block; margin-bottom: 6px; }
