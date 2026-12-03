@@ -291,89 +291,96 @@ test('importação de CSV', async () => {
   assert.equal((await api('GET', '/api/transactions')).count, 6);
 });
 
-test('contas internacionais (EUR/USD)', async () => {
+test('contas com múltiplas moedas', async () => {
   const env = { DB: createD1(MIG) };
   const api = client(env);
   await api('POST', '/api/auth/setup', { password: 'minha-senha-123' });
   const brl = await api('POST', '/api/accounts', { name: 'Nubank', kind: 'bank', initial_balance: 1000000 });
-  const eur = await api('POST', '/api/accounts', { name: 'Wise', kind: 'bank', currency: 'EUR', initial_balance_foreign: 10000, initial_fx_rate: 6.2 });
-  assert.equal(eur.currency, 'EUR');
-  assert.equal(eur.initial_balance_foreign, 10000);
-  assert.equal(eur.initial_balance, 62000);                     // € 100 × 6,20
-  const usdCard = await api('POST', '/api/accounts', { name: 'Nomad Card', kind: 'card', currency: 'USD', closing_day: 30, due_day: 9, credit_limit: 200000 });
-  await assert.rejects(api('POST', '/api/accounts', { name: 'X', kind: 'bank', currency: 'JPY' }), /Moeda/);
+  // conta normal não aceita outra moeda
+  await assert.rejects(api('POST', '/api/transactions', { account_id: brl.id, type: 'out', currency: 'EUR', foreign_amount: 100, fx_rate: 6, description: 'x', date: '2026-11-01' }), /só em reais/);
 
-  // valor na moeda + taxa → R$ calculado
-  const a = await api('POST', '/api/transactions', { account_id: eur.id, type: 'out', foreign_amount: 1250, fx_rate: 6.18, description: 'Café em Madri', date: '2026-12-01' });
-  assert.equal(a.foreign_amount, 1250);
-  assert.equal(a.fx_rate, 6.18);
-  assert.equal(a.amount, 7725);                                   // € 12,50 × 6,18 = R$ 77,25
-  assert.equal(a.account_currency, 'EUR');
-  // valor na moeda + R$ cobrado → taxa calculada
-  const b = await api('POST', '/api/transactions', { account_id: eur.id, type: 'out', foreign_amount: 3390, amount: 21047, description: 'Metrô', date: '2026-12-02' });
-  assert.equal(b.amount, 21047);
-  assert.equal(b.fx_rate, 6.208555);
-  // os três, consistentes: mantém a taxa informada
-  const c = await api('POST', '/api/transactions', { account_id: eur.id, type: 'in', foreign_amount: 1000, amount: 6150, fx_rate: 6.15, description: 'Reembolso', date: '2026-12-02' });
-  assert.equal(c.fx_rate, 6.15);
-  await assert.rejects(api('POST', '/api/transactions', { account_id: eur.id, type: 'out', foreign_amount: 100, description: 'x', date: '2026-12-01' }), /taxa de câmbio ou o valor em R\$/);
-  await assert.rejects(api('POST', '/api/transactions', { account_id: eur.id, type: 'out', amount: 100, description: 'x', date: '2026-12-01' }), /valor em EUR/);
-  // conta em reais ignora moeda/taxa
-  const d = await api('POST', '/api/transactions', { account_id: brl.id, type: 'out', amount: 5000, foreign_amount: 1, fx_rate: 9, description: 'Padaria', date: '2026-12-01' });
-  assert.equal(d.foreign_amount, null);
-  assert.equal(d.fx_rate, null);
+  // Wise: R$ 500 + € 100 (taxa 6,20 só para o saldo inicial) + US$ 0
+  const wise = await api('POST', '/api/accounts', {
+    name: 'Wise', kind: 'bank', multi_currency: true, initial_balance: 50000,
+    initial_balances: { EUR: { amount: 10000, rate: 6.2 }, USD: { amount: 0 } },
+  });
+  assert.equal(wise.multi_currency, 1);
+  assert.deepEqual(JSON.parse(wise.initial_balances), { EUR: { amount: 10000, brl: 62000 } });
+  await assert.rejects(api('POST', '/api/accounts', { name: 'C', kind: 'card', multi_currency: true, closing_day: 1, due_day: 9 }), /só em reais/);
 
-  // editar só a descrição mantém tudo; editar o valor na moeda usa a mesma taxa
-  assert.equal((await api('PUT', `/api/transactions/${b.id}`, { description: 'Metrô 10 viagens' })).amount, 21047);
-  const b2 = await api('PUT', `/api/transactions/${b.id}`, { foreign_amount: 3500 });
-  assert.equal(b2.fx_rate, 6.208555);
-  assert.equal(b2.amount, Math.round(3500 * 6.208555));
-  const a2 = await api('PUT', `/api/transactions/${a.id}`, { fx_rate: 6.3 });
-  assert.equal(a2.amount, 7875);
+  // lançamentos em moedas diferentes, cada um com sua taxa
+  const cafe = await api('POST', '/api/transactions', { account_id: wise.id, type: 'out', currency: 'EUR', foreign_amount: 1250, fx_rate: 6.18, description: 'Café', date: '2026-11-10' });
+  assert.equal(cafe.currency, 'EUR');
+  assert.equal(cafe.amount, 7725);
+  const metro = await api('POST', '/api/transactions', { account_id: wise.id, type: 'out', currency: 'EUR', foreign_amount: 3390, amount: 21047, description: 'Metrô', date: '2026-11-11' });
+  assert.equal(metro.fx_rate, 6.208555);
+  const pix = await api('POST', '/api/transactions', { account_id: wise.id, type: 'out', amount: 2000, description: 'Pix', date: '2026-11-11' });
+  assert.equal(pix.currency, null);
+  assert.equal(pix.foreign_amount, null);
+  await assert.rejects(api('POST', '/api/transactions', { account_id: wise.id, type: 'out', currency: 'EUR', foreign_amount: 100, description: 'x', date: '2026-11-01' }), /taxa de câmbio ou o valor em R\$/);
+  await assert.rejects(api('POST', '/api/transactions', { account_id: wise.id, type: 'out', currency: 'JPY', amount: 100, description: 'x', date: '2026-11-01' }), /Moeda/);
 
-  // saldos na moeda e em reais
-  let accs = await api('GET', '/api/accounts');
-  const w = accs.find((x) => x.id === eur.id);
-  assert.equal(w.balance_foreign, 10000);                               // "hoje" nos testes é 22/11: só o saldo inicial
-  assert.equal(w.projected_balance_foreign, 10000 - 1250 - 3500 + 1000);   // € 62,50 com os lançamentos de dezembro
-  assert.equal(w.projected_balance, 62000 - 7875 - b2.amount + 6150);
-  assert.equal(accs.find((x) => x.id === brl.id).balance_foreign, undefined);
+  // editar só a descrição mantém os valores; mudar a moeda para real limpa o câmbio
+  assert.equal((await api('PUT', `/api/transactions/${metro.id}`, { description: 'Metrô 10x' })).amount, 21047);
+  const toBrl = await api('PUT', `/api/transactions/${pix.id}`, { amount: 2500 });
+  assert.equal(toBrl.amount, 2500);
 
-  // remessa: R$ 1.000 saem do Nubank e chegam € 160 no Wise
-  await api('POST', '/api/transfers', { from_id: brl.id, to_id: eur.id, amount: 100000, to_foreign_amount: 16000, date: '2026-12-03' });
-  await assert.rejects(api('POST', '/api/transfers', { from_id: brl.id, to_id: eur.id, amount: 100, date: '2026-12-03' }), /EUR recebido/);
-  const st = await api('GET', `/api/accounts/${eur.id}/statement?month=2026-12`);
-  assert.equal(st.opening_balance_foreign, 10000);
-  assert.equal(st.closing_balance_foreign, 6250 + 16000);
-  assert.equal(st.items[0].fx_rate, 6.25);                         // 1000 / 160
-  assert.equal(st.items[0].running_balance_foreign, 22250);
+  // converter dentro da conta: R$ 1.000 → € 160 (taxa 6,25)
+  const ex1 = await api('POST', '/api/exchanges', { account_id: wise.id, from_currency: 'BRL', from_amount: 100000, to_currency: 'EUR', to_amount: 16000, date: '2026-11-12' });
+  assert.equal(ex1.rate, 6.25);
+  await assert.rejects(api('POST', '/api/exchanges', { account_id: brl.id, from_currency: 'BRL', from_amount: 1, to_currency: 'EUR', to_amount: 1, date: '2026-11-12' }), /Múltiplas moedas/);
+  await assert.rejects(api('POST', '/api/exchanges', { account_id: wise.id, from_currency: 'EUR', from_amount: 1, to_currency: 'EUR', to_amount: 1, date: '2026-11-12' }), /diferentes/);
 
-  // cartão em dólar: compra parcelada divide moeda e R$
-  const p = await api('POST', '/api/transactions', { account_id: usdCard.id, type: 'out', foreign_amount: 30001, fx_rate: 5.5, description: 'Notebook', date: '2026-12-05', installments: 3 });
-  assert.equal(p.foreign_amount, 10001);
-  const inv = await api('GET', `/api/accounts/${usdCard.id}/invoice?invoice=2026-12`);
-  assert.equal(inv.total_foreign, 10001);
-  assert.equal(inv.available_limit, 200000 - 30001);               // limite em US$
-  accs = await api('GET', '/api/accounts');
-  const nc = accs.find((x) => x.id === usdCard.id);
-  assert.equal(nc.current_invoice_total_foreign, 0);               // fatura atual (nov) vazia nos testes
-  assert.equal(nc.outstanding_foreign, 30001);
-  assert.equal(nc.available_limit, 200000 - 30001);
+  // € 50 → US$ 54: valor em R$ pelo custo médio do saldo em euro
+  // saldo € até 13/11: 100 − 12,50 − 33,90 + 160 = 213,60 €  |  em R$: 620 − 77,25 − 210,47 + 1000 = 1332,28
+  const ex2 = await api('POST', '/api/exchanges', { account_id: wise.id, from_currency: 'EUR', from_amount: 5000, to_currency: 'USD', to_amount: 5400, date: '2026-11-13' });
+  assert.equal(ex2.amount, Math.round(5000 * (133228 / 21360)));
+  assert.equal(ex2.rate, 1.08);
 
-  // trocar a moeda: só sem lançamentos
-  await assert.rejects(api('PUT', `/api/accounts/${eur.id}`, { name: 'Wise', currency: 'USD' }), /trocar a moeda/);
+  // saldos por moeda e total em R$
+  const w = (await api('GET', '/api/accounts')).find((a) => a.id === wise.id);
+  const by = Object.fromEntries(w.balances.map((p) => [p.currency, p]));
+  assert.equal(by.BRL.balance, 50000 - 2500 - 100000);              // R$ −525,00
+  assert.equal(by.EUR.balance, 10000 - 1250 - 3390 + 16000 - 5000);    // € 163,60
+  assert.equal(by.USD.balance, 5400);                                  // US$ 54,00
+  assert.equal(by.USD.brl, ex2.amount);
+  assert.equal(w.balance, by.BRL.brl + by.EUR.brl + by.USD.brl);       // conversões não mudam o total em R$
+  assert.equal(w.balance, 50000 + 62000 - 2500 - 7725 - 21047);
 
-  // importação para conta em euro: valor na moeda + taxa
+  // extrato: entradas/saídas ignoram conversões; saldo corrente na moeda de cada lançamento
+  const st = await api('GET', `/api/accounts/${wise.id}/statement?month=2026-11`);
+  assert.equal(st.expense, 2500 + 7725 + 21047);
+  assert.equal(st.income, 0);
+  const stBy = Object.fromEntries(st.balances.map((p) => [p.currency, p]));
+  assert.equal(stBy.EUR.opening, 10000);
+  assert.equal(stBy.EUR.closing, 16360);
+  const usdIn = st.items.find((t) => t.currency === 'USD');
+  assert.equal(usdIn.running_balance_currency, 5400);
+  // as conversões não entram nas receitas/despesas do mês
+  const sum = await api('GET', '/api/summary?month=2026-11');
+  assert.equal(sum.income, 0);
+
+  // transferência: R$ do Nubank → € na Wise
+  await api('POST', '/api/transfers', { from_id: brl.id, to_id: wise.id, to_currency: 'EUR', amount: 62000, to_foreign_amount: 10000, date: '2026-11-14' });
+  await assert.rejects(api('POST', '/api/transfers', { from_id: wise.id, to_id: brl.id, from_currency: 'EUR', amount: 100, date: '2026-11-14' }), /EUR enviado/);
+  await assert.rejects(api('POST', '/api/transfers', { from_id: brl.id, to_id: wise.id, from_currency: 'EUR', from_foreign_amount: 1, amount: 100, date: '2026-11-14' }), /só em reais/);
+  const w2 = (await api('GET', '/api/accounts')).find((a) => a.id === wise.id);
+  assert.equal(w2.balances.find((p) => p.currency === 'EUR').balance, 16360 + 10000);
+
+  // não dá para desligar "múltiplas moedas" com lançamentos em € ou US$
+  await assert.rejects(api('PUT', `/api/accounts/${wise.id}`, { name: 'Wise', multi_currency: false }), /desativar/);
+
+  // importação com moeda por linha
   const r = await api('POST', '/api/import', { rows: [
-    { line: 2, account_id: eur.id, type: 'out', foreign_amount: 890, fx_rate: 6.2, description: 'Museu', date: '2026-12-04' },
-    { line: 3, account_id: eur.id, type: 'out', foreign_amount: 450, amount: 2800, description: 'Churros', date: '2026-12-04' },
+    { line: 2, account_id: wise.id, type: 'out', currency: 'EUR', foreign_amount: 890, fx_rate: 6.2, description: 'Museu', date: '2026-11-15' },
+    { line: 3, account_id: wise.id, type: 'out', currency: 'USD', foreign_amount: 450, amount: 2500, description: 'Uber NY', date: '2026-11-15' },
+    { line: 4, account_id: wise.id, type: 'out', amount: 1000, description: 'Pix', date: '2026-11-15' },
   ] });
-  assert.equal(r.inserted, 2);
-  const again = await api('POST', '/api/import', { rows: [
-    { line: 2, account_id: eur.id, type: 'out', foreign_amount: 890, fx_rate: 6.3, description: 'Museu', date: '2026-12-04' },
-  ] });
-  assert.equal(again.skipped, 1);                                    // duplicado pelo valor na moeda
-  const churros = (await api('GET', '/api/transactions?q=Churros')).items[0];
-  assert.equal(churros.amount, 2800);
-  assert.equal(churros.account_currency, 'EUR');
+  assert.equal(r.inserted, 3);
+  assert.equal((await api('POST', '/api/import', { rows: [
+    { account_id: wise.id, type: 'out', currency: 'EUR', foreign_amount: 890, fx_rate: 6.5, description: 'Museu', date: '2026-11-15' },
+  ] })).skipped, 1);
+  const uber = (await api('GET', '/api/transactions?q=Uber')).items[0];
+  assert.equal(uber.currency, 'USD');
+  assert.equal(uber.account_multi, 1);
 });

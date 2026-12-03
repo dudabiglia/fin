@@ -12,6 +12,7 @@ const FIELDS = [
   { key: 'credit', label: 'Valor de entrada', names: ['entrada', 'credito', 'credit', 'entradas', 'creditos'] },
   { key: 'debit', label: 'Valor de saída', names: ['saida', 'debito', 'debit', 'saidas', 'debitos'] },
   { key: 'type', label: 'Tipo (entrada/saída)', names: ['tipo', 'type', 'natureza', 'd/c', 'c/d', 'operacao'] },
+  { key: 'currency', label: 'Moeda (R$ / € / US$)', names: ['moeda', 'currency', 'divisa', 'moeda original'] },
   { key: 'category', label: 'Categoria', names: ['categoria', 'category'] },
   { key: 'account', label: 'Conta / cartão', names: ['conta', 'account', 'cartao', 'card', 'banco'] },
   { key: 'invoice', label: 'Fatura (aaaa-mm)', names: ['fatura', 'invoice'] },
@@ -131,6 +132,20 @@ function parseRateStr(s) {
   return Number.isFinite(n) && n > 0 ? n : NaN;
 }
 
+function parseCurrency(s) {
+  const raw = String(s ?? '').trim().toUpperCase().replace(/\s/g, '');
+  if (!raw) return null;
+  if (raw.includes('€')) return 'EUR';
+  if (['US$', 'U$', '$', 'USD'].includes(raw)) return 'USD';
+  if (['R$', 'BRL'].includes(raw)) return 'BRL';
+  const t = norm(s).replace(/\s/g, '');
+  if (!t) return undefined;
+  if (['brl', 'r$', 'r', 'real', 'reais'].includes(t)) return 'BRL';
+  if (['eur', '€', 'euro', 'euros'].includes(t) || s.includes('€')) return 'EUR';
+  if (['usd', 'us$', '$', 'dolar', 'dolares', 'us', 'u$'].includes(t)) return 'USD';
+  return undefined;
+}
+
 function parseType(s) {
   const t = norm(s);
   if (!t) return null;
@@ -157,7 +172,7 @@ function guessMapping(header) {
 
 // ───────── montagem das linhas ─────────
 function buildRows(state) {
-  const { data, hasHeader, map, accountId, signMode } = state;
+  const { data, hasHeader, map, accountId, signMode, defaultCurrency = 'BRL' } = state;
   const accounts = d.accounts();
   const byName = new Map(accounts.map((a) => [norm(a.name), a]));
   const rows = [];
@@ -180,7 +195,19 @@ function buildRows(state) {
       if (!account) throw new Error('escolha a conta / cartão');
 
       let cents, type = null;
-      const fxAcc = d.isFx(account);
+      // moeda da linha: coluna "moeda" ou a escolhida na tela (só em contas com várias moedas)
+      let currency = 'BRL';
+      if (d.isMulti(account)) {
+        currency = defaultCurrency;
+        if (map.currency != null && get('currency')) {
+          const c = parseCurrency(get('currency'));
+          if (!c) throw new Error(`moeda "${get('currency')}" não reconhecida (use R$, € ou US$)`);
+          currency = c;
+        }
+      } else if (map.currency != null && get('currency') && parseCurrency(get('currency')) && parseCurrency(get('currency')) !== 'BRL') {
+        throw new Error(`${account.name} é só em reais (ative "Múltiplas moedas" para lançar em ${get('currency')})`);
+      }
+      const fxAcc = currency !== 'BRL';
       const useForeignCol = fxAcc && map.foreign != null && get('foreign') !== '';
 
       // valor principal: em R$ (ou na moeda, numa conta estrangeira sem a coluna "valor na moeda")
@@ -216,7 +243,7 @@ function buildRows(state) {
           rate = parseRateStr(get('rate'));
           if (Number.isNaN(rate)) throw new Error(`taxa inválida "${get('rate')}"`);
         }
-        if (!(brl > 0) && !(rate > 0)) throw new Error(`informe a taxa de câmbio ou o valor em R$ (conta em ${account.currency})`);
+        if (!(brl > 0) && !(rate > 0)) throw new Error(`informe a taxa de câmbio ou o valor em R$ (lançamento em ${currency})`);
       }
 
       if (map.type != null && get('type')) {
@@ -236,9 +263,9 @@ function buildRows(state) {
         invoice = iv[1].length === 4 ? `${iv[1]}-${iv[2].padStart(2, '0')}` : `${iv[2]}-${iv[1].padStart(2, '0')}`;
       }
       const fxFields = foreign != null ? {
-        foreign_amount: Math.abs(foreign), fx_rate: rate, currency: account.currency,
+        foreign_amount: Math.abs(foreign), fx_rate: rate, currency,
         amount: brl > 0 ? brl : null, preview_brl: brl > 0 ? brl : Math.round(Math.abs(foreign) * rate),
-      } : { amount: Math.abs(cents), preview_brl: Math.abs(cents) };
+      } : { amount: Math.abs(cents), preview_brl: Math.abs(cents), currency: 'BRL' };
       rows.push({
         line, account_id: account.id, account_name: account.name, type, ...fxFields,
         description: description.slice(0, 120), category: get('category').slice(0, 40) || null,
@@ -313,7 +340,7 @@ export async function openImport() {
       const { rows, errors } = built;
       const inc = rows.filter((r) => r.type === 'in').reduce((s, r) => s + r.preview_brl, 0);
       const out = rows.filter((r) => r.type === 'out').reduce((s, r) => s + r.preview_brl, 0);
-      const fxAcc = d.isFx(acc()) && state.map.account == null;
+      const multiAcc = d.isMulti(acc());
       const usesAccountCol = state.map.account != null;
 
       box.innerHTML = `
@@ -334,7 +361,11 @@ export async function openImport() {
             <select data-field="${f.key}">${colOpts(state.map[f.key])}</select>`).join('')}
           </div>
         </details>
-        ${fxAcc ? `<div class="hint">Conta em ${d.esc(acc().currency)}: a coluna <b>Valor</b> é lida como valor em ${d.esc(acc().currency)} (ou use a coluna “Valor na moeda” e deixe “Valor” em R$). Cada linha precisa da taxa ou do valor em R$.</div>` : ''}
+        ${multiAcc ? `<div class="grid2" style="margin-top:10px">
+          <div><label>Moeda dos valores${state.map.currency != null ? ' (quando a coluna “Moeda” estiver vazia)' : ''}</label>
+            <select id="im-cur">${['BRL', 'EUR', 'USD'].map((c) => `<option value="${c}" ${state.defaultCurrency === c ? 'selected' : ''}>${{ BRL: 'Real (R$)', EUR: 'Euro (€)', USD: 'Dólar (US$)' }[c]}</option>`).join('')}</select></div>
+        </div>
+        <div class="hint">Em € ou US$, a coluna <b>Valor</b> é o valor na moeda (ou use a coluna “Valor na moeda” e deixe “Valor” em R$). Cada linha nessas moedas precisa da <b>taxa</b> ou do valor em R$.</div>` : ''}
         <label class="check" style="margin-top:10px"><input type="checkbox" id="im-dup" ${state.skipDup !== false ? 'checked' : ''}> Pular lançamentos que já existem (mesma conta, data, valor e descrição)</label>
         <div class="im-sum">
           <div><b>${rows.length}</b> lançamento${rows.length === 1 ? '' : 's'} pronto${rows.length === 1 ? '' : 's'}${errors.length ? ` · <span class="out"><b>${errors.length}</b> com erro</span>` : ''}</div>
@@ -347,7 +378,7 @@ export async function openImport() {
             <td>${r.date.split('-').reverse().join('/')}</td>
             <td>${d.esc(r.description)}${r.category ? `<small>${d.esc(r.category)}</small>` : ''}</td>
             <td>${d.esc(r.account_name)}</td>
-            <td class="r ${r.type}">${r.foreign_amount != null
+            <td class="r ${r.type}">${r.currency !== 'BRL' && r.foreign_amount != null
               ? `${r.type === 'in' ? '+' : '−'} ${d.moneyIn(r.foreign_amount, r.currency)}<small>${d.money(r.preview_brl)}</small>`
               : `${r.type === 'in' ? '+' : '−'} ${d.money(r.amount)}`}</td></tr>`).join('')}
           </tbody></table>${rows.length > 8 ? `<div class="hint" style="text-align:center">… e mais ${rows.length - 8}</div>` : ''}</div>` : ''}`;
@@ -359,6 +390,8 @@ export async function openImport() {
         paint();
       };
       $('#im-sign').onchange = (e) => { state.signMode = e.target.value; paint(); };
+      const curSel = $('#im-cur');
+      if (curSel) curSel.onchange = (e) => { state.defaultCurrency = e.target.value; paint(); };
       $('#im-header').onchange = (e) => {
         state.hasHeader = e.target.checked;
         state.map = state.hasHeader ? guessMapping(state.data[0]) : { date: 0, description: 1, amount: 2 };
@@ -408,7 +441,7 @@ export async function openImport() {
       try {
         const res = await d.api('/api/import', {
           method: 'POST',
-          body: { rows: built.rows.map(({ account_name, currency, preview_brl, ...r }) => r), skip_duplicates: state.skipDup !== false },
+          body: { rows: built.rows.map(({ account_name, preview_brl, ...r }) => r), skip_duplicates: state.skipDup !== false },
         });
         showResult(modal, res);
       } catch (err) {

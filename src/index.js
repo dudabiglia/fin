@@ -122,15 +122,19 @@ async function getAccount(env, id) {
 }
 
 const SIGNED = "CASE t.type WHEN 'in' THEN t.amount ELSE -t.amount END";
-const SIGNED_F = "CASE t.type WHEN 'in' THEN COALESCE(t.foreign_amount, 0) ELSE -COALESCE(t.foreign_amount, 0) END";
 
 // ───────────────────────── moedas / câmbio ─────────────────────────
-// Contas em EUR ou USD guardam em cada lançamento o valor na moeda (foreign_amount), a taxa
-// (fx_rate = R$ por 1 unidade) e o valor em reais (amount). Os totais do app usam sempre reais.
+// Contas com "múltiplas moedas" têm saldos em BRL, EUR e USD. Cada lançamento tem sua moeda
+// (currency; NULL = real). Em € ou US$ guarda o valor na moeda (foreign_amount), a taxa
+// (fx_rate = R$ por 1 unidade) e o valor em reais (amount), que é o que entra nos totais do app.
 const CURRENCIES = ['BRL', 'EUR', 'USD'];
-const isForeign = (acc) => !!acc.currency && acc.currency !== 'BRL';
+const FOREIGN = ['EUR', 'USD'];
+const isMulti = (acc) => !!acc?.multi_currency;
 const roundRate = (r) => Math.round(r * 1e6) / 1e6;
 const filled = (v) => v !== undefined && v !== null && v !== '';
+const txCurrency = (t) => t.currency || 'BRL';
+// conversão entre moedas dentro da mesma conta (não é receita nem despesa)
+const isExchange = (t) => !!t.transfer && t.category === 'Câmbio';
 
 function parseRate(v) {
   const n = Number(v);
@@ -138,33 +142,102 @@ function parseRate(v) {
   return n;
 }
 
-// A partir de dois dos três valores (na moeda, taxa, em R$), calcula o terceiro.
-// Se vierem valor em R$ e taxa, o valor em R$ manda (é o que o banco cobrou de fato).
+function checkCurrency(c) {
+  const cur = c || 'BRL';
+  req(CURRENCIES.includes(cur), 'Moeda deve ser BRL, EUR ou USD');
+  return cur;
+}
+
+// Define moeda e valores de um lançamento. Em € ou US$, dois dos três valores (na moeda, taxa,
+// em R$) bastam. Se vierem valor em R$ e taxa, o valor em R$ manda (é o que foi cobrado de fato).
 export function resolveFx(acc, b, cur = null) {
-  if (!isForeign(acc)) return { amount: b.amount ?? cur?.amount, foreign_amount: null, fx_rate: null };
-  const sameAcc = cur && cur.account_id === acc.id && cur.foreign_amount != null;
-  const f = filled(b.foreign_amount) ? cents(b.foreign_amount, `Valor em ${acc.currency}`)
-    : sameAcc ? cur.foreign_amount : null;
-  req(f != null, `Informe o valor em ${acc.currency}`);
+  let currency = checkCurrency(b.currency ?? (cur && cur.account_id === acc.id ? txCurrency(cur) : 'BRL'));
+  if (!isMulti(acc)) {
+    req(currency === 'BRL', 'Esta conta é só em reais. Ative "Múltiplas moedas" para lançar em € ou US$');
+  }
+  if (currency === 'BRL') return { currency: null, amount: b.amount ?? cur?.amount, foreign_amount: null, fx_rate: null };
+
+  const same = cur && cur.account_id === acc.id && txCurrency(cur) === currency && cur.foreign_amount != null;
+  const f = filled(b.foreign_amount) ? cents(b.foreign_amount, `Valor em ${currency}`) : same ? cur.foreign_amount : null;
+  req(f != null, `Informe o valor em ${currency}`);
   let amount, rate;
-  if (filled(b.amount)) {
+  if (filled(b.amount) && !(same && !filled(b.foreign_amount) && !filled(b.fx_rate) && b.amount === cur.amount)) {
     amount = cents(b.amount, 'Valor em R$');
     rate = filled(b.fx_rate) && Math.abs(Math.round(f * parseRate(b.fx_rate)) - amount) <= 1
       ? parseRate(b.fx_rate) : roundRate(amount / f);
   } else if (filled(b.fx_rate)) {
     rate = parseRate(b.fx_rate);
     amount = Math.round(f * rate);
-  } else if (sameAcc && !filled(b.foreign_amount)) {
+  } else if (same && !filled(b.foreign_amount)) {
     rate = cur.fx_rate;          // nada de valor mudou: mantém exatamente o que estava
     amount = cur.amount;
-  } else if (sameAcc && cur.fx_rate) {
+  } else if (same && cur.fx_rate) {
     rate = cur.fx_rate;          // mudou só o valor na moeda: usa a mesma taxa
     amount = Math.round(f * rate);
   } else {
-    throw new HttpError(400, 'Informe a taxa de câmbio ou o valor em R$');
+    throw new HttpError(400, `Informe a taxa de câmbio ou o valor em R$ (lançamento em ${currency})`);
   }
   req(amount > 0, 'Valor em R$ precisa ser maior que zero');
-  return { amount, foreign_amount: f, fx_rate: rate };
+  return { currency, amount, foreign_amount: f, fx_rate: rate };
+}
+
+const parseInitial = (acc) => {
+  try { return JSON.parse(acc.initial_balances || '{}') || {}; } catch { return {}; }
+};
+
+// Saldos por moeda de contas com múltiplas moedas (inclui saldos iniciais).
+// Para cada moeda: balance/projected na moeda e o equivalente em R$ (custo dos lançamentos).
+async function pocketBalances(env, accs, today) {
+  const multi = accs.filter(isMulti);
+  if (!multi.length) return new Map();
+  const { results } = await env.DB.prepare(
+    `SELECT account_id, COALESCE(currency, 'BRL') AS cur,
+       COALESCE(SUM(CASE WHEN date <= ?1 THEN (CASE type WHEN 'in' THEN amount ELSE -amount END) END), 0) AS brl_today,
+       COALESCE(SUM(CASE type WHEN 'in' THEN amount ELSE -amount END), 0) AS brl_all,
+       COALESCE(SUM(CASE WHEN date <= ?1 THEN (CASE type WHEN 'in' THEN foreign_amount ELSE -foreign_amount END) END), 0) AS f_today,
+       COALESCE(SUM(CASE type WHEN 'in' THEN foreign_amount ELSE -foreign_amount END), 0) AS f_all
+     FROM transactions WHERE account_id IN (${multi.map((_, i) => `?${i + 2}`).join(',')})
+     GROUP BY account_id, cur`
+  ).bind(today, ...multi.map((a) => a.id)).all();
+  const out = new Map();
+  for (const a of multi) {
+    const init = parseInitial(a);
+    const pockets = {};
+    for (const cur of CURRENCIES) {
+      const r = results.find((x) => x.account_id === a.id && x.cur === cur) || { brl_today: 0, brl_all: 0, f_today: 0, f_all: 0 };
+      if (cur === 'BRL') {
+        pockets.BRL = { currency: 'BRL', balance: a.initial_balance + r.brl_today, projected: a.initial_balance + r.brl_all };
+        pockets.BRL.brl = pockets.BRL.balance;
+        pockets.BRL.brl_projected = pockets.BRL.projected;
+      } else {
+        const i = init[cur] || { amount: 0, brl: 0 };
+        pockets[cur] = {
+          currency: cur,
+          balance: i.amount + r.f_today, projected: i.amount + r.f_all,
+          brl: i.brl + r.brl_today, brl_projected: i.brl + r.brl_all,
+        };
+      }
+    }
+    out.set(a.id, CURRENCIES.map((c) => pockets[c]));
+  }
+  return out;
+}
+
+// custo médio (R$ por unidade) do saldo de uma moeda numa conta, até uma data
+async function averageRate(env, acc, currency, date) {
+  const init = parseInitial(acc)[currency] || { amount: 0, brl: 0 };
+  const r = await env.DB.prepare(
+    `SELECT COALESCE(SUM(CASE type WHEN 'in' THEN foreign_amount ELSE -foreign_amount END), 0) AS f,
+            COALESCE(SUM(CASE type WHEN 'in' THEN amount ELSE -amount END), 0) AS b
+     FROM transactions WHERE account_id = ? AND currency = ? AND date <= ?`
+  ).bind(acc.id, currency, date).first();
+  const f = init.amount + r.f, brl = init.brl + r.b;
+  if (f > 0 && brl > 0) return brl / f;
+  // sem saldo positivo: usa a taxa do último lançamento nessa moeda
+  const last = await env.DB.prepare(
+    'SELECT fx_rate FROM transactions WHERE account_id = ? AND currency = ? AND fx_rate IS NOT NULL ORDER BY date DESC, id DESC LIMIT 1'
+  ).bind(acc.id, currency).first();
+  return last?.fx_rate || null;
 }
 
 // ───────────────────────── rotas ─────────────────────────
@@ -192,6 +265,7 @@ async function route(request, env, url) {
     if (m === 'DELETE') return json(await deleteTransaction(env, r[1], url.searchParams.get('all') === '1'));
   }
   if (p === '/api/transfers' && m === 'POST') return json(await createTransfer(env, await readBody(request)), 201);
+  if (p === '/api/exchanges' && m === 'POST') return json(await createExchange(env, await readBody(request)), 201);
   if (p === '/api/categories' && m === 'GET') return json(await categories(env));
   if (p === '/api/export' && m === 'GET') return json(await exportAll(env));
   if (p === '/api/import' && m === 'POST') return await importTransactions(env, await readBody(request));
@@ -212,55 +286,48 @@ async function listAccounts(env, today) {
   const { results: rows } = await env.DB.prepare(
     `SELECT a.*,
        COALESCE(SUM(CASE WHEN t.date <= ?1 THEN ${SIGNED} END), 0) AS sum_today,
-       COALESCE(SUM(${SIGNED}), 0) AS sum_all,
-       COALESCE(SUM(CASE WHEN t.date <= ?1 THEN ${SIGNED_F} END), 0) AS sum_today_f,
-       COALESCE(SUM(${SIGNED_F}), 0) AS sum_all_f
+       COALESCE(SUM(${SIGNED}), 0) AS sum_all
      FROM accounts a LEFT JOIN transactions t ON t.account_id = a.id
      GROUP BY a.id
      ORDER BY a.archived, a.kind, a.name COLLATE NOCASE`
   ).bind(today).all();
 
   const { results: inv } = await env.DB.prepare(
-    `SELECT t.account_id, t.invoice, SUM(CASE t.type WHEN 'out' THEN t.amount ELSE -t.amount END) AS total,
-       SUM(CASE t.type WHEN 'out' THEN COALESCE(t.foreign_amount, 0) ELSE -COALESCE(t.foreign_amount, 0) END) AS total_f
+    `SELECT t.account_id, t.invoice, SUM(CASE t.type WHEN 'out' THEN t.amount ELSE -t.amount END) AS total
      FROM transactions t JOIN accounts a ON a.id = t.account_id
      WHERE a.kind = 'card' AND t.invoice IS NOT NULL
      GROUP BY t.account_id, t.invoice`
   ).all();
+  const pockets = await pocketBalances(env, rows, today);
 
   return rows.map((a) => {
-    const fx = isForeign(a);
     const base = {
-      id: a.id, name: a.name, kind: a.kind, color: a.color, archived: !!a.archived, currency: a.currency || 'BRL',
+      id: a.id, name: a.name, kind: a.kind, color: a.color, archived: !!a.archived, multi_currency: isMulti(a),
     };
     if (a.kind === 'bank') {
+      const initF = Object.values(parseInitial(a)).reduce((s, i) => s + (i.brl || 0), 0);
       return {
         ...base,
         initial_balance: a.initial_balance,
-        balance: a.initial_balance + a.sum_today,
-        projected_balance: a.initial_balance + a.sum_all,
-        ...(fx ? {
-          initial_balance_foreign: a.initial_balance_foreign,
-          balance_foreign: a.initial_balance_foreign + a.sum_today_f,
-          projected_balance_foreign: a.initial_balance_foreign + a.sum_all_f,
-        } : {}),
+        // em contas com várias moedas, o total em R$ soma os saldos pelo custo em reais
+        balance: a.initial_balance + initF + a.sum_today,
+        projected_balance: a.initial_balance + initF + a.sum_all,
+        ...(isMulti(a) ? { balances: pockets.get(a.id), initial_balances: parseInitial(a) } : {}),
       };
     }
     const current = today.slice(0, 7); // resumos mostram sempre a fatura do mês atual
-    const curInv = inv.find((i) => i.account_id === a.id && i.invoice === current);
+    const curTotal = inv.find((i) => i.account_id === a.id && i.invoice === current)?.total ?? 0;
     const outstanding = -a.sum_all;
-    const outstandingF = -a.sum_all_f;
     return {
       ...base,
-      credit_limit: a.credit_limit,     // na moeda do cartão
+      credit_limit: a.credit_limit,
       closing_day: a.closing_day,
       due_day: a.due_day,
       current_invoice: current,
-      current_invoice_total: curInv?.total ?? 0,
+      current_invoice_total: curTotal,
       ...invoiceDates(current, a.closing_day, a.due_day),
       outstanding,
-      available_limit: a.credit_limit != null ? a.credit_limit - (fx ? outstandingF : outstanding) : null,
-      ...(fx ? { current_invoice_total_foreign: curInv?.total_f ?? 0, outstanding_foreign: outstandingF } : {}),
+      available_limit: a.credit_limit != null ? a.credit_limit - outstanding : null,
     };
   });
 }
@@ -270,26 +337,38 @@ async function saveAccount(env, id, b) {
   const kind = existing ? existing.kind : b.kind;
   req(kind === 'bank' || kind === 'card', 'Tipo deve ser "bank" ou "card"');
 
-  let currency = existing ? (existing.currency || 'BRL') : (b.currency || 'BRL');
-  if (existing && filled(b.currency) && b.currency !== currency) {
-    const used = await env.DB.prepare('SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?').bind(existing.id).first();
-    req(!used.n, 'Não dá para trocar a moeda de uma conta que já tem lançamentos');
-    currency = b.currency;
-  }
-  req(CURRENCIES.includes(currency), 'Moeda deve ser BRL, EUR ou USD');
   const name = str(b.name, 'Nome', { required: true, max: 60 });
   const color = str(b.color, 'Cor', { max: 20 });
   const archived = b.archived ? 1 : 0;
-  let initial = 0, initialF = 0, limit = null, closing = null, due = null;
+  let initial = 0, limit = null, closing = null, due = null, multi = 0, initialBalances = null;
   if (kind === 'bank') {
     initial = b.initial_balance == null || b.initial_balance === '' ? 0
       : cents(b.initial_balance, 'Saldo inicial', { allowNegative: true });
-    if (currency !== 'BRL') {
-      initialF = filled(b.initial_balance_foreign)
-        ? cents(b.initial_balance_foreign, `Saldo inicial em ${currency}`, { allowNegative: true }) : 0;
-      if (!filled(b.initial_balance) && filled(b.initial_fx_rate)) initial = Math.round(initialF * parseRate(b.initial_fx_rate));
+    multi = (b.multi_currency ?? (existing ? isMulti(existing) : false)) ? 1 : 0;
+    if (existing && isMulti(existing) && !multi) {
+      const used = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM transactions WHERE account_id = ? AND currency IS NOT NULL AND currency <> 'BRL'"
+      ).bind(existing.id).first();
+      req(!used.n, 'Esta conta tem lançamentos em € ou US$. Exclua-os antes de desativar "Múltiplas moedas"');
+    }
+    if (multi) {
+      // saldos iniciais em outras moedas: { EUR: { amount, brl | rate } }
+      const src = b.initial_balances ?? (existing ? parseInitial(existing) : {});
+      const out = {};
+      for (const [cur, v] of Object.entries(src || {})) {
+        req(FOREIGN.includes(cur), 'Moeda do saldo inicial deve ser EUR ou USD');
+        if (!v || !filled(v.amount) || Number(v.amount) === 0) continue;
+        const amount = cents(v.amount, `Saldo inicial em ${cur}`, { allowNegative: true });
+        let brl;
+        if (filled(v.brl)) brl = cents(v.brl, `Saldo inicial em ${cur} (R$)`, { allowNegative: true });
+        else if (filled(v.rate)) brl = Math.round(amount * parseRate(v.rate));
+        else throw new HttpError(400, `Informe a taxa do saldo inicial em ${cur}`);
+        out[cur] = { amount, brl };
+      }
+      initialBalances = Object.keys(out).length ? JSON.stringify(out) : null;
     }
   } else {
+    req(!b.multi_currency, 'Cartões são só em reais');
     limit = b.credit_limit == null || b.credit_limit === '' ? null : cents(b.credit_limit, 'Limite', { allowZero: true });
     closing = day(b.closing_day, 'Dia de fechamento');
     due = day(b.due_day, 'Dia de vencimento');
@@ -298,14 +377,14 @@ async function saveAccount(env, id, b) {
   if (existing) {
     await env.DB.prepare(
       `UPDATE accounts SET name=?, color=?, archived=?, initial_balance=?, credit_limit=?, closing_day=?, due_day=?,
-         currency=?, initial_balance_foreign=? WHERE id=?`
-    ).bind(name, color, archived, initial, limit, closing, due, currency, initialF, existing.id).run();
+         multi_currency=?, initial_balances=? WHERE id=?`
+    ).bind(name, color, archived, initial, limit, closing, due, multi, initialBalances, existing.id).run();
     return getAccount(env, existing.id);
   }
   const res = await env.DB.prepare(
-    `INSERT INTO accounts (name, kind, color, archived, initial_balance, credit_limit, closing_day, due_day, currency, initial_balance_foreign)
+    `INSERT INTO accounts (name, kind, color, archived, initial_balance, credit_limit, closing_day, due_day, multi_currency, initial_balances)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).bind(name, kind, color, archived, initial, limit, closing, due, currency, initialF).run();
+  ).bind(name, kind, color, archived, initial, limit, closing, due, multi, initialBalances).run();
   return getAccount(env, res.meta.last_row_id);
 }
 
@@ -326,28 +405,38 @@ async function statement(env, id, url) {
   const from = `${month}-01`;
   const to = `${month}-${pad(daysInMonth(month))}`;
 
-  const before = await env.DB.prepare(
-    `SELECT COALESCE(SUM(${SIGNED}), 0) AS s, COALESCE(SUM(${SIGNED_F}), 0) AS sf
-     FROM transactions t WHERE t.account_id = ? AND t.date < ?`
-  ).bind(acc.id, from).first();
+  const { results: before } = await env.DB.prepare(
+    `SELECT COALESCE(currency, 'BRL') AS cur,
+       COALESCE(SUM(CASE type WHEN 'in' THEN amount ELSE -amount END), 0) AS s,
+       COALESCE(SUM(CASE type WHEN 'in' THEN foreign_amount ELSE -foreign_amount END), 0) AS sf
+     FROM transactions WHERE account_id = ? AND date < ? GROUP BY cur`
+  ).bind(acc.id, from).all();
   const { results } = await env.DB.prepare(
     `SELECT * FROM transactions WHERE account_id = ? AND date BETWEEN ? AND ? ORDER BY date, id`
   ).bind(acc.id, from, to).all();
 
-  const opening = acc.kind === 'bank' ? acc.initial_balance + before.s : before.s;
-  const openingF = acc.kind === 'bank' ? (acc.initial_balance_foreign || 0) + before.sf : before.sf;
+  const init = parseInitial(acc);
+  const initBrl = acc.kind === 'bank' ? acc.initial_balance + Object.values(init).reduce((s, i) => s + (i.brl || 0), 0) : 0;
+  const opening = initBrl + before.reduce((s, r) => s + r.s, 0);
+  // saldo corrente em cada moeda (contas com várias moedas)
+  const run = { BRL: acc.kind === 'bank' ? acc.initial_balance : 0 };
+  for (const c of FOREIGN) run[c] = init[c]?.amount || 0;
+  for (const r of before) run[r.cur] += r.cur === 'BRL' ? r.s : r.sf;
+  const openingBy = { ...run };
+
   let running = opening, income = 0, expense = 0;
-  let runningF = openingF, incomeF = 0, expenseF = 0;
   const items = results.map((t) => {
-    const f = t.foreign_amount || 0;
-    if (t.type === 'in') { running += t.amount; income += t.amount; runningF += f; incomeF += f; }
-    else { running -= t.amount; expense += t.amount; runningF -= f; expenseF += f; }
-    return { ...t, running_balance: running, ...(isForeign(acc) ? { running_balance_foreign: runningF } : {}) };
+    const cur = txCurrency(t);
+    const v = cur === 'BRL' ? t.amount : t.foreign_amount;
+    if (t.type === 'in') { running += t.amount; run[cur] += v; if (!isExchange(t)) income += t.amount; }
+    else { running -= t.amount; run[cur] -= v; if (!isExchange(t)) expense += t.amount; }
+    return { ...t, running_balance: running, running_balance_currency: run[cur] };
   });
   return {
-    account: acc, month, opening_balance: opening, income, expense, closing_balance: running,
-    ...(isForeign(acc) ? {
-      opening_balance_foreign: openingF, income_foreign: incomeF, expense_foreign: expenseF, closing_balance_foreign: runningF,
+    account: { ...acc, multi_currency: isMulti(acc), initial_balances: init },
+    month, opening_balance: opening, income, expense, closing_balance: running,
+    ...(isMulti(acc) ? {
+      balances: CURRENCIES.map((c) => ({ currency: c, opening: openingBy[c], closing: run[c] })),
     } : {}),
     items: items.reverse(),
   };
@@ -364,20 +453,15 @@ async function invoice(env, id, url) {
   ).bind(acc.id, inv).all();
 
   let purchases = 0, credits = 0, payments = 0;
-  let purchasesF = 0, creditsF = 0, paymentsF = 0;
   for (const t of results) {
-    const f = t.foreign_amount || 0;
-    if (t.type === 'out') { purchases += t.amount; purchasesF += f; }
-    else if (t.transfer) { payments += t.amount; paymentsF += f; }
-    else { credits += t.amount; creditsF += f; }
+    if (t.type === 'out') purchases += t.amount;
+    else if (t.transfer) payments += t.amount;
+    else credits += t.amount;
   }
   const total = purchases - credits - payments;
   const out = await env.DB.prepare(
-    `SELECT COALESCE(SUM(CASE type WHEN 'out' THEN amount ELSE -amount END), 0) AS s,
-            COALESCE(SUM(CASE type WHEN 'out' THEN COALESCE(foreign_amount, 0) ELSE -COALESCE(foreign_amount, 0) END), 0) AS sf
-     FROM transactions WHERE account_id = ?`
+    `SELECT COALESCE(SUM(CASE type WHEN 'out' THEN amount ELSE -amount END), 0) AS s FROM transactions WHERE account_id = ?`
   ).bind(acc.id).first();
-  const fx = isForeign(acc);
 
   return {
     account: acc,
@@ -388,11 +472,7 @@ async function invoice(env, id, url) {
     total,
     paid: purchases - credits > 0 && total <= 0,
     outstanding: out.s,
-    available_limit: acc.credit_limit != null ? acc.credit_limit - (fx ? out.sf : out.s) : null,
-    ...(fx ? {
-      purchases_foreign: purchasesF, credits_foreign: creditsF, payments_foreign: paymentsF,
-      amount_due_foreign: purchasesF - creditsF, total_foreign: purchasesF - creditsF - paymentsF, outstanding_foreign: out.sf,
-    } : {}),
+    available_limit: acc.credit_limit != null ? acc.credit_limit - out.s : null,
     items: results,
   };
 }
@@ -401,7 +481,7 @@ async function invoice(env, id, url) {
 
 async function getTransaction(env, id) {
   const t = await env.DB.prepare(
-    `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.currency AS account_currency FROM transactions t
+    `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.multi_currency AS account_multi FROM transactions t
      JOIN accounts a ON a.id = t.account_id WHERE t.id = ?`
   ).bind(Number(id)).first();
   if (!t) throw new HttpError(404, 'Lançamento não encontrado');
@@ -443,13 +523,13 @@ async function createTransaction(env, b) {
   for (let k = 0; k < n; k++) {
     stmts.push(env.DB.prepare(
       `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, installment, installments, note,
-         foreign_amount, fx_rate)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         currency, foreign_amount, fx_rate)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
       acc.id, t.type, k === 0 ? first : per, t.description, t.category,
       isCard ? t.date : addMonthsToDate(t.date, k),
       isCard ? addMonths(baseInvoice, k) : null,
-      groupId, n > 1 ? k + 1 : null, n > 1 ? n : null, t.note,
+      groupId, n > 1 ? k + 1 : null, n > 1 ? n : null, t.note, fx.currency,
       perF != null ? (k === 0 ? firstF : perF) : null, fx.fx_rate
     ));
   }
@@ -461,7 +541,7 @@ async function updateTransaction(env, id, b) {
   const cur = await getTransaction(env, id);
   req(!cur.transfer, 'Transferências não podem ser editadas; exclua e crie de novo');
   const acc = await getAccount(env, b.account_id ?? cur.account_id);
-  const fx = resolveFx(acc, isForeign(acc) ? b : { ...cur, ...b }, cur);
+  const fx = resolveFx(acc, b, cur);
   const t = validateTx({ ...cur, ...b, amount: fx.amount });
   let inv = null;
   if (acc.kind === 'card') {
@@ -471,8 +551,8 @@ async function updateTransaction(env, id, b) {
   }
   await env.DB.prepare(
     `UPDATE transactions SET account_id=?, type=?, amount=?, description=?, category=?, date=?, invoice=?, note=?,
-       foreign_amount=?, fx_rate=? WHERE id=?`
-  ).bind(acc.id, t.type, t.amount, t.description, t.category, t.date, inv, t.note, fx.foreign_amount, fx.fx_rate, cur.id).run();
+       currency=?, foreign_amount=?, fx_rate=? WHERE id=?`
+  ).bind(acc.id, t.type, t.amount, t.description, t.category, t.date, inv, t.note, fx.currency, fx.foreign_amount, fx.fx_rate, cur.id).run();
   return getTransaction(env, cur.id);
 }
 
@@ -498,23 +578,70 @@ async function createTransfer(env, b) {
     || (to.kind === 'card' ? `Pagamento fatura ${to.name}` : `Transferência ${from.name} → ${to.name}`);
   const invFor = (acc) => acc.kind === 'card'
     ? (b.invoice || invoiceFor(b.date, acc.closing_day, acc.due_day)) : null;
-  // lado em moeda estrangeira: quanto saiu/chegou na moeda; a taxa sai do valor em R$
-  const fxSide = (acc, key) => {
-    if (!isForeign(acc)) return [null, null];
-    req(filled(b[key]), `Informe o valor em ${acc.currency} ${key.startsWith('to') ? 'recebido' : 'enviado'}`);
-    const f = cents(b[key], `Valor em ${acc.currency}`);
-    return [f, roundRate(amount / f)];
+  // conta com várias moedas: de qual saldo sai / em qual entra. Em € ou US$ informa-se o valor
+  // na moeda; a taxa sai do valor em R$ (que é o mesmo nos dois lados).
+  const side = (acc, prefix) => {
+    const currency = checkCurrency(b[`${prefix}_currency`]);
+    if (currency === 'BRL') return [null, null, null];
+    req(isMulti(acc), `${acc.name} é só em reais`);
+    const key = `${prefix}_foreign_amount`;
+    req(filled(b[key]), `Informe o valor em ${currency} ${prefix === 'to' ? 'recebido' : 'enviado'}`);
+    const f = cents(b[key], `Valor em ${currency}`);
+    return [currency, f, roundRate(amount / f)];
   };
-  const [fromF, fromRate] = fxSide(from, 'from_foreign_amount');
-  const [toF, toRate] = fxSide(to, 'to_foreign_amount');
+  const [fromCur, fromF, fromRate] = side(from, 'from');
+  const [toCur, toF, toRate] = side(to, 'to');
   const groupId = crypto.randomUUID();
-  const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, transfer, foreign_amount, fx_rate)
-               VALUES (?, ?, ?, ?, 'Transferência', ?, ?, ?, 1, ?, ?)`;
+  const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, group_id, transfer,
+                 currency, foreign_amount, fx_rate)
+               VALUES (?, ?, ?, ?, 'Transferência', ?, ?, ?, 1, ?, ?, ?)`;
   await env.DB.batch([
-    env.DB.prepare(sql).bind(from.id, 'out', amount, description, b.date, invFor(from), groupId, fromF, fromRate),
-    env.DB.prepare(sql).bind(to.id, 'in', amount, description, b.date, invFor(to), groupId, toF, toRate),
+    env.DB.prepare(sql).bind(from.id, 'out', amount, description, b.date, invFor(from), groupId, fromCur, fromF, fromRate),
+    env.DB.prepare(sql).bind(to.id, 'in', amount, description, b.date, invFor(to), groupId, toCur, toF, toRate),
   ]);
   return { ok: true, group_id: groupId };
+}
+
+// Conversão entre moedas dentro de uma conta com múltiplas moedas (ex.: R$ 1.000 → € 160).
+// Gera uma saída numa moeda e uma entrada na outra, com o mesmo valor em R$, então não muda
+// o total da conta em reais e não conta como receita/despesa.
+async function createExchange(env, b) {
+  const acc = await getAccount(env, b.account_id);
+  req(isMulti(acc), 'Ative "Múltiplas moedas" nesta conta para converter saldos');
+  const fromCur = checkCurrency(b.from_currency);
+  const toCur = checkCurrency(b.to_currency);
+  req(fromCur !== toCur, 'Escolha moedas diferentes');
+  req(DATE_RE.test(b.date || ''), 'Data inválida (YYYY-MM-DD)');
+  const fromAmt = cents(b.from_amount, `Valor em ${fromCur}`);
+  const toAmt = cents(b.to_amount, `Valor em ${toCur}`);
+
+  // valor em R$ da operação
+  let brl;
+  if (fromCur === 'BRL') brl = fromAmt;
+  else if (toCur === 'BRL') brl = toAmt;
+  else if (filled(b.amount)) brl = cents(b.amount, 'Valor em R$');
+  else {
+    const avg = await averageRate(env, acc, fromCur, b.date);
+    req(avg, `Informe o valor em R$ (não há histórico de ${fromCur} nesta conta para calcular o custo médio)`);
+    brl = Math.round(fromAmt * avg);
+  }
+  req(brl > 0, 'Valor em R$ precisa ser maior que zero');
+
+  const fx = (cur, f) => (cur === 'BRL' ? [null, null, null] : [cur, f, roundRate(brl / f)]);
+  const sym = { BRL: 'R$', EUR: '€', USD: 'US$' };
+  const description = str(b.description, 'Descrição', { max: 120 }) || `Câmbio ${sym[fromCur]} → ${sym[toCur]}`;
+  const groupId = crypto.randomUUID();
+  const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, group_id, transfer,
+                 currency, foreign_amount, fx_rate)
+               VALUES (?, ?, ?, ?, 'Câmbio', ?, ?, 1, ?, ?, ?)`;
+  await env.DB.batch([
+    env.DB.prepare(sql).bind(acc.id, 'out', brl, description, b.date, groupId, ...fx(fromCur, fromAmt)),
+    env.DB.prepare(sql).bind(acc.id, 'in', brl, description, b.date, groupId, ...fx(toCur, toAmt)),
+  ]);
+  return {
+    ok: true, group_id: groupId, amount: brl,
+    rate: fromCur !== 'BRL' && toCur !== 'BRL' ? roundRate(toAmt / fromAmt) : roundRate(brl / (fromCur === 'BRL' ? toAmt : fromAmt)),
+  };
 }
 
 // Busca/consulta com filtros
@@ -543,7 +670,7 @@ async function searchTransactions(env, url) {
 
   const [list, totals] = await env.DB.batch([
     env.DB.prepare(
-      `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.color AS account_color, a.currency AS account_currency
+      `SELECT t.*, a.name AS account_name, a.kind AS account_kind, a.color AS account_color, a.multi_currency AS account_multi
        FROM transactions t JOIN accounts a ON a.id = t.account_id ${w}
        ORDER BY t.date DESC, t.id DESC LIMIT ? OFFSET ?`
     ).bind(...args, limit, offset),
@@ -785,7 +912,7 @@ async function authRoute(request, env, url) {
 const MAX_IMPORT_ROWS = 5000;
 const IMPORT_CHUNK = 400;   // linhas por comando (o JSON vai como um único parâmetro)
 
-const dupKey = (r) => `${r.account_id}|${r.date}|${r.type}|${r.foreign_amount ?? r.amount}|${String(r.description).trim().toLowerCase()}`;
+const dupKey = (r) => `${r.account_id}|${r.date}|${r.type}|${r.currency || 'BRL'}|${r.foreign_amount ?? r.amount}|${String(r.description).trim().toLowerCase()}`;
 
 async function importTransactions(env, b) {
   const rows = b.rows;
@@ -804,7 +931,7 @@ async function importTransactions(env, b) {
       const fx = resolveFx(acc, raw);
       const t = validateTx({ ...raw, amount: fx.amount });
       clean.push({
-        account_id: acc.id, type: t.type, amount: t.amount, foreign_amount: fx.foreign_amount, fx_rate: fx.fx_rate,
+        account_id: acc.id, type: t.type, amount: t.amount, currency: fx.currency, foreign_amount: fx.foreign_amount, fx_rate: fx.fx_rate,
         description: t.description,
         category: t.category, date: t.date, note: t.note,
         invoice: acc.kind === 'card' ? (t.invoice || invoiceFor(t.date, acc.closing_day, acc.due_day)) : null,
@@ -826,7 +953,7 @@ async function importTransactions(env, b) {
     const ids = [...new Set(clean.map((r) => r.account_id))];
     const dates = clean.map((r) => r.date).sort();
     const { results: existing } = await env.DB.prepare(
-      `SELECT account_id, date, type, amount, foreign_amount, description FROM transactions
+      `SELECT account_id, date, type, amount, currency, foreign_amount, description FROM transactions
        WHERE account_id IN (${ids.map(() => '?').join(',')}) AND date BETWEEN ? AND ?`
     ).bind(...ids, dates[0], dates[dates.length - 1]).all();
     const counts = new Map();
@@ -842,11 +969,11 @@ async function importTransactions(env, b) {
   const importId = crypto.randomUUID();
   if (toInsert.length) {
     const sql = `INSERT INTO transactions (account_id, type, amount, description, category, date, invoice, note, import_id,
-        foreign_amount, fx_rate)
+        currency, foreign_amount, fx_rate)
       SELECT json_extract(value, '$.account_id'), json_extract(value, '$.type'), json_extract(value, '$.amount'),
              json_extract(value, '$.description'), json_extract(value, '$.category'), json_extract(value, '$.date'),
              json_extract(value, '$.invoice'), json_extract(value, '$.note'), ?,
-             json_extract(value, '$.foreign_amount'), json_extract(value, '$.fx_rate')
+             json_extract(value, '$.currency'), json_extract(value, '$.foreign_amount'), json_extract(value, '$.fx_rate')
       FROM json_each(?) ORDER BY CAST(key AS INTEGER)`;
     const stmts = [];
     for (let i = 0; i < toInsert.length; i += IMPORT_CHUNK) {

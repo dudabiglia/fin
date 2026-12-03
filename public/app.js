@@ -23,7 +23,21 @@ const CURRENCIES = { BRL: { sym: 'R$', name: 'Real' }, EUR: { sym: '€', name: 
 const fmtCache = {};
 const moneyIn = (c, cur = 'BRL') => (!cur || cur === 'BRL') ? money(c)
   : (fmtCache[cur] ||= new Intl.NumberFormat('pt-BR', { style: 'currency', currency: cur })).format((c || 0) / 100);
-const isFx = (a) => !!a?.currency && a.currency !== 'BRL';
+const isMulti = (a) => !!a?.multi_currency;
+// segmento R$ | € | US$
+const curSeg = (id, sel = 'BRL') => `<div class="seg cur-seg" id="${id}">${Object.entries(CURRENCIES).map(([k, c]) =>
+  `<button type="button" data-cur="${k}" class="${k === sel ? 'on' : ''}">${c.sym}</button>`).join('')}</div>`;
+function bindSeg(el, onChange) {
+  el.querySelectorAll('[data-cur]').forEach((b) => {
+    b.onclick = () => {
+      el.querySelectorAll('[data-cur]').forEach((x) => x.classList.toggle('on', x === b));
+      onChange(b.dataset.cur);
+    };
+  });
+  return () => el.querySelector('.on')?.dataset.cur || 'BRL';
+}
+// "€ 163,60 · US$ 54,00" com os saldos em moeda estrangeira diferentes de zero
+const pocketsText = (a) => (a.balances || []).filter((p) => p.currency !== 'BRL' && p.balance).map((p) => moneyIn(p.balance, p.currency)).join(' · ');
 const curSym = (cur) => CURRENCIES[cur]?.sym || cur;
 const fmtRate = (r) => (r ? Number(r).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : '');
 const parseRate = (s) => {
@@ -171,25 +185,27 @@ function groupByDate(items, rowFn) {
   return `${html}</div>`;
 }
 
-function txRow(t, { showAccount = false, showBalance = false, showInvoice = false, currency = null } = {}) {
+function txRow(t, { showAccount = false, showBalance = false, showInvoice = false, accountPage = false } = {}) {
   const sub = [esc(t.category || 'Sem categoria')];
   if (showAccount && t.account_name) sub.push(esc(t.account_name));
   if (showInvoice && t.invoice) sub.push(`fatura ${shortMonth(t.invoice)}`);
   if (t.note) sub.push(esc(t.note));
   const parc = t.installments ? ` <span class="muted">(${t.installment}/${t.installments})</span>` : '';
   const sign = t.type === 'in' ? '+' : '−';
-  const cur = currency || t.account_currency || 'BRL';
-  const fx = t.foreign_amount != null && cur !== 'BRL';
+  const cur = t.currency || 'BRL';
+  const fx = cur !== 'BRL' && t.foreign_amount != null;
   let value, small = '';
-  if (fx && currency) {
-    // na página da própria conta: valor na moeda em destaque
+  if (fx) {
+    // valor na moeda em destaque; embaixo o valor em R$ e a taxa
     value = `${sign} ${moneyIn(t.foreign_amount, cur)}`;
     small = `${money(t.amount)} · ${fmtRate(t.fx_rate)}`;
-    if (showBalance && t.running_balance_foreign != null) small += ` · saldo ${moneyIn(t.running_balance_foreign, cur)}`;
   } else {
     value = `${sign} ${money(t.amount)}`;
-    if (fx) small = moneyIn(t.foreign_amount, cur);
-    if (showBalance) small = `${small ? `${small} · ` : ''}saldo ${money(t.running_balance)}`;
+  }
+  if (showBalance) {
+    // em contas com várias moedas, o saldo mostrado é o da moeda do lançamento
+    const bal = accountPage && t.running_balance_currency != null ? moneyIn(t.running_balance_currency, cur) : money(t.running_balance);
+    small = `${small ? `${small} · ` : ''}saldo ${bal}`;
   }
   return `<div class="row click tx${state.sel.has(String(t.id)) ? ' selected' : ''}" data-tx="${t.id}" data-type="${t.type}" data-amount="${t.amount}">
     <div class="main"><div class="t">${esc(t.description)}${parc}</div><div class="s">${sub.join(' · ')}</div></div>
@@ -341,10 +357,10 @@ async function renderSidebar(path = parseHash().path) {
     ${link('#/', '<i class="ph-light ph-house sb-ic" aria-hidden="true"></i><span class="nm">Início</span>')}
     ${link('#/lancamentos', '<i class="ph-light ph-list-bullets sb-ic" aria-hidden="true"></i><span class="nm">Lançamentos</span>')}
     <div class="sb-sec"><i class="ph-light ph-bank" aria-hidden="true"></i>Contas</div>
-    ${banks.map((a) => link(`#/conta/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span>${isFx(a) ? `<span class="amt${a.balance_foreign < 0 ? ' out' : ''}">${moneyIn(a.balance_foreign, a.currency)}</span>` : `<span class="amt${a.balance < 0 ? ' out' : ''}">${money(a.balance)}</span>`}`)).join('')}
+    ${banks.map((a) => link(`#/conta/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${a.balance < 0 ? ' out' : ''}">${money(a.balance)}</span>`)).join('')}
     <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="bank"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Nova conta</a>
     <div class="sb-sec"><i class="ph-light ph-credit-card" aria-hidden="true"></i>Cartões de crédito</div>
-    ${cards.map((a) => link(`#/cartao/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span>${isFx(a) ? `<span class="amt${a.current_invoice_total_foreign > 0 ? ' out' : ''}">${moneyIn(a.current_invoice_total_foreign, a.currency)}</span>` : `<span class="amt${a.current_invoice_total > 0 ? ' out' : ''}">${money(a.current_invoice_total)}</span>`}`)).join('')}
+    ${cards.map((a) => link(`#/cartao/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${a.current_invoice_total > 0 ? ' out' : ''}">${money(a.current_invoice_total)}</span>`)).join('')}
     <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="card"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Novo cartão</a>
     <div class="sb-foot">
       <a class="sb-link" href="#" data-sb-note><i class="ph-light ph-note-pencil sb-ic" aria-hidden="true"></i>Novo post-it</a>
@@ -384,30 +400,24 @@ async function homeView(id) {
   const archived = s.accounts.filter((a) => a.archived);
   const maxCat = Math.max(1, ...s.top_categories.map((c) => c.total));
   const fxTotals = Object.keys(CURRENCIES).filter((c) => c !== 'BRL').map((cur) => {
-    const list = banks.filter((a) => a.currency === cur);
-    return list.length ? moneyIn(list.reduce((sum, a) => sum + a.balance_foreign, 0), cur) : null;
+    const total = banks.filter(isMulti).reduce((sum, a) => sum + (a.balances.find((p) => p.currency === cur)?.balance || 0), 0);
+    return total ? moneyIn(total, cur) : null;
   }).filter(Boolean);
 
   const bankRows = banks.map((a) => `
     <a class="row click" href="#/conta/${a.id}">
       <div class="dot" style="background:${esc(accColor(a))}">${initial(a.name)}</div>
-      <div class="main"><div class="t">${esc(a.name)}${isFx(a) ? ` <span class="cur-tag">${a.currency}</span>` : ''}</div>
-        ${isFx(a)
-          ? (a.projected_balance_foreign !== a.balance_foreign ? `<div class="s">previsto ${moneyIn(a.projected_balance_foreign, a.currency)}</div>` : '')
-          : (a.projected_balance !== a.balance ? `<div class="s">previsto ${money(a.projected_balance)}</div>` : '')}</div>
-      ${isFx(a)
-        ? `<div class="v ${a.balance_foreign < 0 ? 'out' : ''}">${moneyIn(a.balance_foreign, a.currency)}<small>${money(a.balance)}</small></div>`
-        : `<div class="v ${a.balance < 0 ? 'out' : ''}">${money(a.balance)}</div>`}
+      <div class="main"><div class="t">${esc(a.name)}${isMulti(a) ? ' <span class="cur-tag">R$ € US$</span>' : ''}</div>
+        ${a.projected_balance !== a.balance ? `<div class="s">previsto ${money(a.projected_balance)}</div>` : ''}</div>
+      <div class="v ${a.balance < 0 ? 'out' : ''}">${money(a.balance)}${isMulti(a) && pocketsText(a) ? `<small>${pocketsText(a)}</small>` : ''}</div>
     </a>`).join('');
 
   const cardRows = cards.map((a) => `
     <a class="row click" href="#/cartao/${a.id}">
       <div class="dot" style="background:${esc(accColor(a))}">${initial(a.name)}</div>
-      <div class="main"><div class="t">${esc(a.name)}${isFx(a) ? ` <span class="cur-tag">${a.currency}</span>` : ''}</div>
-        <div class="s">Fatura ${shortMonth(a.current_invoice)} · vence ${shortDate(a.due_date)}${a.available_limit != null ? ` · disponível ${moneyIn(a.available_limit, a.currency)}` : ''}</div></div>
-      ${isFx(a)
-        ? `<div class="v ${a.current_invoice_total_foreign > 0 ? 'out' : ''}">${moneyIn(a.current_invoice_total_foreign, a.currency)}<small>${money(a.current_invoice_total)}${a.outstanding_foreign !== a.current_invoice_total_foreign && a.outstanding_foreign > 0 ? ` · em aberto ${moneyIn(a.outstanding_foreign, a.currency)}` : ''}</small></div>`
-        : `<div class="v ${a.current_invoice_total > 0 ? 'out' : ''}">${money(a.current_invoice_total)}${a.outstanding !== a.current_invoice_total && a.outstanding > 0 ? `<small>total em aberto ${money(a.outstanding)}</small>` : ''}</div>`}
+      <div class="main"><div class="t">${esc(a.name)}</div>
+        <div class="s">Fatura ${shortMonth(a.current_invoice)} · vence ${shortDate(a.due_date)}${a.available_limit != null ? ` · disponível ${money(a.available_limit)}` : ''}</div></div>
+      <div class="v ${a.current_invoice_total > 0 ? 'out' : ''}">${money(a.current_invoice_total)}${a.outstanding !== a.current_invoice_total && a.outstanding > 0 ? `<small>total em aberto ${money(a.outstanding)}</small>` : ''}</div>
     </a>`).join('');
 
   view.innerHTML = `
@@ -415,7 +425,7 @@ async function homeView(id) {
       <div class="label">Saldo atual em contas</div>
       <div class="big ${s.total_balance < 0 ? 'out' : ''}">${money(s.total_balance)}</div>
       ${s.total_projected !== s.total_balance ? `<div class="sub">Previsto até o fim dos lançamentos: ${money(s.total_projected)}</div>` : ''}
-      ${fxTotals.length ? `<div class="sub">Em moeda estrangeira: ${fxTotals.join(' · ')} <span class="muted">(incluídos acima em R$ pelo câmbio dos lançamentos)</span></div>` : ''}
+      ${fxTotals.length ? `<div class="sub">Em moeda estrangeira: ${fxTotals.join(' · ')} <span class="muted">(já incluídos acima em R$, pelo câmbio de cada lançamento)</span></div>` : ''}
     </div>
 
     <div class="card">
@@ -468,8 +478,7 @@ async function bankView(id, accId, q) {
   const acc = st.account;
   if (acc.kind === 'card') return go(`#/cartao/${accId}`);
   setHeader(acc.name, { icon: 'bank', selectable: true, actions: [['Editar', () => accountForm(acc)]] });
-  const fx = isFx(acc), cur = acc.currency;
-  const stat = (label, f, b, cls = '') => `<div><div class="k">${label}</div><div class="n ${cls}">${fx ? moneyIn(f, cur) : money(b)}</div>${fx ? `<div class="k">${money(b)}</div>` : ''}</div>`;
+  const multi = isMulti(acc);
 
   view.innerHTML = `
     <div class="monthnav">
@@ -477,23 +486,31 @@ async function bankView(id, accId, q) {
       <span>${esc(cap(monthLabel(month)))}</span>
       <button data-m="${addMonths(month, 1)}" aria-label="Próximo mês">›</button>
     </div>
+    ${multi ? `<div class="card pockets">
+      <h2>Saldos por moeda no fim do mês <button class="link" id="b-ex">${icon('arrows-left-right')} Converter</button></h2>
+      <div class="pocket-list">${st.balances.map((p) => `
+        <div class="pocket"><div class="k">${CURRENCIES[p.currency].name}</div>
+          <div class="n ${p.closing < 0 ? 'out' : ''}">${moneyIn(p.closing, p.currency)}</div></div>`).join('')}
+      </div>
+    </div>` : ''}
     <div class="card">
       <div class="stats">
-        ${stat('Saldo inicial', st.opening_balance_foreign, st.opening_balance)}
-        ${stat('Saldo final do mês', st.closing_balance_foreign, st.closing_balance, (fx ? st.closing_balance_foreign : st.closing_balance) < 0 ? 'out' : '')}
-        ${stat('Entradas', st.income_foreign, st.income, 'in')}
-        ${stat('Saídas', st.expense_foreign, st.expense, 'out')}
+        <div><div class="k">Saldo inicial${multi ? ' (em R$)' : ''}</div><div class="n">${money(st.opening_balance)}</div></div>
+        <div><div class="k">Saldo final do mês${multi ? ' (em R$)' : ''}</div><div class="n ${st.closing_balance < 0 ? 'out' : ''}">${money(st.closing_balance)}</div></div>
+        <div><div class="k">Entradas</div><div class="n in">${money(st.income)}</div></div>
+        <div><div class="k">Saídas</div><div class="n out">${money(st.expense)}</div></div>
       </div>
       <div class="btns" style="margin-top:12px">
         <button class="btn small" id="b-new">+ Lançamento</button>
         <button class="btn small ghost" id="b-tr">Transferir</button>
       </div>
     </div>
-    ${groupByDate(st.items, (t) => txRow(t, { showBalance: true, currency: fx ? cur : null }))}
+    ${groupByDate(st.items, (t) => txRow(t, { showBalance: true, accountPage: multi }))}
   `;
   view.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => go(`#/conta/${accId}?m=${b.dataset.m}`); });
   $('#b-new').onclick = () => txForm(null, { account_id: accId, date: month === thisMonth() ? today() : `${month}-01` });
   $('#b-tr').onclick = () => transferForm({ from_id: accId });
+  if (multi) $('#b-ex').onclick = () => exchangeForm(acc);
 }
 
 // ───────────── Cartão (fatura) ─────────────
@@ -505,8 +522,6 @@ async function cardView(id, accId, q) {
   if (acc.kind !== 'card') return go(`#/conta/${accId}`);
   state.ctx = { account_id: accId, invoice: inv.invoice };
   setHeader(acc.name, { icon: 'credit-card', selectable: true, actions: [['Editar', () => accountForm(acc)]] });
-  const fx = isFx(acc), cur = acc.currency;
-  const m2 = (f, b) => (fx ? moneyIn(f, cur) : money(b));
 
   const t = today();
   let badge;
@@ -523,22 +538,21 @@ async function cardView(id, accId, q) {
     </div>
     <div class="card hero">
       <div class="label">${inv.paid ? 'Valor da fatura' : 'Valor a pagar'} ${badge}</div>
-      <div class="big ${inv.total > 0 ? 'out' : ''}">${inv.paid ? m2(inv.amount_due_foreign, inv.amount_due) : m2(inv.total_foreign, inv.total)}</div>
-      ${fx ? `<div class="sub">${money(inv.paid ? inv.amount_due : inv.total)} pelo câmbio dos lançamentos</div>` : ''}
+      <div class="big ${inv.total > 0 ? 'out' : ''}">${money(inv.paid ? inv.amount_due : inv.total)}</div>
       <div class="sub">Fecha em ${shortDate(inv.closing_date)} · Vence em ${shortDate(inv.due_date)}</div>
-      ${inv.payments ? `<div class="sub">Pagamentos: ${m2(inv.payments_foreign, inv.payments)}${inv.credits ? ` · Estornos: ${m2(inv.credits_foreign, inv.credits)}` : ''}</div>` : (inv.credits ? `<div class="sub">Estornos/créditos: ${m2(inv.credits_foreign, inv.credits)}</div>` : '')}
-      ${inv.available_limit != null ? `<div class="sub">Limite disponível: ${moneyIn(inv.available_limit, cur)} de ${moneyIn(acc.credit_limit, cur)}</div>` : ''}
+      ${inv.payments ? `<div class="sub">Pagamentos: ${money(inv.payments)}${inv.credits ? ` · Estornos: ${money(inv.credits)}` : ''}</div>` : (inv.credits ? `<div class="sub">Estornos/créditos: ${money(inv.credits)}</div>` : '')}
+      ${inv.available_limit != null ? `<div class="sub">Limite disponível: ${money(inv.available_limit)} de ${money(acc.credit_limit)}</div>` : ''}
       <div class="btns" style="justify-content:center;margin-top:12px">
         <button class="btn small" id="b-new">+ Lançamento</button>
         ${inv.total > 0 ? '<button class="btn small ghost" id="b-pay">Pagar fatura</button>' : ''}
       </div>
     </div>
-    ${groupByDate(inv.items, (x) => txRow(x, { currency: fx ? cur : null }))}
+    ${groupByDate(inv.items, (x) => txRow(x))}
   `;
   view.querySelectorAll('[data-f]').forEach((b) => { b.onclick = () => go(`#/cartao/${accId}?f=${b.dataset.f}`); });
   $('#b-new').onclick = () => txForm(null, { account_id: accId, type: 'out' });
   const pay = $('#b-pay');
-  if (pay) pay.onclick = () => transferForm({ to_id: accId, invoice: inv.invoice, amount: inv.total, to_foreign_amount: fx ? inv.total_foreign : null, date: t });
+  if (pay) pay.onclick = () => transferForm({ to_id: accId, invoice: inv.invoice, amount: inv.total, date: t });
 }
 
 // ───────────── Lançamentos (busca) ─────────────
@@ -654,6 +668,7 @@ async function txForm(tx = null, preset = {}) {
       </div>
       <label id="t-amount-label">Valor${tx?.installments ? ' desta parcela' : ''}</label>
       <input class="amount-input" id="t-amount" inputmode="decimal" placeholder="0,00" value="${moneyInput(v.foreign_amount ?? v.amount)}" autofocus required>
+      <div id="t-cur-box" hidden><label>Moeda</label>${curSeg('t-cur', v.currency || 'BRL')}</div>
       <div class="grid2" id="t-fx-box" hidden>
         <div><label id="t-rate-label">Taxa de câmbio</label><input id="t-rate" inputmode="decimal" placeholder="ex.: 6,18" value="${rateInput(v.fx_rate)}"></div>
         <div><label>Valor em R$</label><input id="t-brl" inputmode="decimal" placeholder="0,00" value="${v.foreign_amount != null ? moneyInput(v.amount) : ''}"></div>
@@ -685,7 +700,7 @@ async function txForm(tx = null, preset = {}) {
         <button class="btn" type="submit">Salvar</button>
       </div>
     </form>`, () => {
-    const seg = modal.querySelectorAll('.seg button');
+    const seg = modal.querySelectorAll('.seg:not(.cur-seg) button');
     const setType = (t) => { type = t; seg.forEach((b) => b.classList.toggle('on', b.dataset.v === t)); };
     seg.forEach((b) => { b.onclick = () => setType(b.dataset.v); });
     setType(type);
@@ -704,14 +719,19 @@ async function txForm(tx = null, preset = {}) {
     // conta em moeda estrangeira: valor na moeda + taxa + valor em R$
     const fxBox = $('#t-fx-box'), rateIn = $('#t-rate'), brlIn = $('#t-brl');
     const fxCtl = bindFx($('#t-amount'), rateIn, brlIn);
+    let txCur = v.currency || 'BRL';
+    bindSeg($('#t-cur'), (c) => { txCur = c; rateIn.value = ''; brlIn.value = ''; refreshFx(); });
     const refreshFx = () => {
       const acc = byId(accSel.value);
-      const fx = isFx(acc);
+      const multi = isMulti(acc);
+      $('#t-cur-box').hidden = !multi;
+      if (!multi) txCur = 'BRL';
+      const fx = txCur !== 'BRL';
       fxBox.hidden = !fx;
-      $('#t-amount-label').textContent = `${fx ? `Valor em ${curSym(acc.currency)}` : 'Valor'}${tx?.installments ? ' desta parcela' : ''}`;
+      $('#t-amount-label').textContent = `${fx ? `Valor em ${curSym(txCur)}` : 'Valor'}${tx?.installments ? ' desta parcela' : ''}`;
       if (fx) {
-        $('#t-rate-label').textContent = `Taxa (R$ por ${curSym(acc.currency)})`;
-        if (!rateIn.value && !brlIn.value && lastRate(acc.currency)) { rateIn.value = rateInput(lastRate(acc.currency)); fxCtl.calc(); }
+        $('#t-rate-label').textContent = `Taxa (R$ por ${curSym(txCur)})`;
+        if (!rateIn.value && !brlIn.value && lastRate(txCur)) { rateIn.value = rateInput(lastRate(txCur)); fxCtl.calc(); }
       }
     };
     refreshFx();
@@ -751,8 +771,8 @@ async function txForm(tx = null, preset = {}) {
       const amount = parseMoney($('#t-amount').value);
       if (!(amount > 0)) return toast('Informe um valor válido', true);
       const acc = byId(accSel.value);
-      const fxBody = {};
-      if (isFx(acc)) {
+      const fxBody = { currency: isMulti(acc) ? txCur : 'BRL' };
+      if (fxBody.currency !== 'BRL') {
         const brl = parseMoney(brlIn.value), rate = parseRate(rateIn.value);
         if (!(brl > 0) && !(rate > 0)) return toast('Informe a taxa de câmbio ou o valor em R$', true);
         fxBody.foreign_amount = amount;
@@ -773,7 +793,7 @@ async function txForm(tx = null, preset = {}) {
         const saved = tx
           ? await api(`/api/transactions/${tx.id}`, { method: 'PUT', body })
           : await api('/api/transactions', { method: 'POST', body });
-        if (saved.fx_rate && isFx(acc)) saveLastRate(acc.currency, saved.fx_rate);
+        if (saved.fx_rate && saved.currency) saveLastRate(saved.currency, saved.fx_rate);
         let msg = tx ? 'Lançamento atualizado' : 'Lançamento salvo';
         if (saved.invoice) {
           msg += ` na fatura de ${monthLabel(saved.invoice)}`;
@@ -795,7 +815,7 @@ function transferInfo(tx) {
       <h3>${tx.account_kind === 'card' || /fatura/i.test(tx.description) ? 'Pagamento / transferência' : 'Transferência'}</h3>
       <div class="note">
         <b>${esc(tx.description)}</b><br>
-        ${money(tx.amount)}${tx.foreign_amount != null ? ` (${moneyIn(tx.foreign_amount, tx.account_currency)} · câmbio ${fmtRate(tx.fx_rate)})` : ''} · ${esc(tx.date.split('-').reverse().join('/'))}<br>
+        ${money(tx.amount)}${tx.foreign_amount != null ? ` (${moneyIn(tx.foreign_amount, tx.currency)} · câmbio ${fmtRate(tx.fx_rate)})` : ''} · ${esc(tx.date.split('-').reverse().join('/'))}<br>
         ${tx.type === 'out' ? 'Saída de' : 'Entrada em'} ${esc(tx.account_name)}
       </div>
       <p class="hint">Transferências não podem ser editadas. Para corrigir, exclua e crie de novo (os dois lados são removidos juntos).</p>
@@ -834,9 +854,13 @@ async function transferForm(preset = {}) {
         <div><label>De</label><select id="r-from">${accountOptions(accounts, fromId, { includeCards: false })}</select></div>
         <div><label>Para</label><select id="r-to">${accountOptions(accounts, toId)}</select></div>
       </div>
+      <div class="grid2" id="r-cur-box" hidden>
+        <div id="r-from-cur-box"><label>Sai do saldo em</label>${curSeg('r-from-cur')}</div>
+        <div id="r-to-cur-box"><label>Entra no saldo em</label>${curSeg('r-to-cur')}</div>
+      </div>
       <div class="grid2" id="r-fx-box" hidden>
         <div id="r-from-fx"><label id="r-from-fx-label"></label><input id="r-from-f" inputmode="decimal" placeholder="0,00"></div>
-        <div id="r-to-fx"><label id="r-to-fx-label"></label><input id="r-to-f" inputmode="decimal" placeholder="0,00" value="${moneyInput(preset.to_foreign_amount ?? null)}"></div>
+        <div id="r-to-fx"><label id="r-to-fx-label"></label><input id="r-to-f" inputmode="decimal" placeholder="0,00"></div>
       </div>
       <div class="hint" id="r-fx-hint"></div>
       <div id="r-card-box"><label>Fatura</label><select id="r-inv"></select></div>
@@ -859,18 +883,24 @@ async function transferForm(preset = {}) {
       invSel.innerHTML = invoiceOptions(center, center);
     };
     const fromSel = $('#r-from');
+    const fromCur = bindSeg($('#r-from-cur'), () => refreshFx());
+    const toCur = bindSeg($('#r-to-cur'), () => refreshFx());
     const refreshFx = () => {
       const from = byId(fromSel.value), to = byId(toSel.value);
-      const ff = isFx(from), tf = isFx(to);
-      $('#r-fx-box').hidden = !ff && !tf;
-      $('#r-from-fx').hidden = !ff;
-      $('#r-to-fx').hidden = !tf;
-      if (ff) $('#r-from-fx-label').textContent = `Valor enviado em ${curSym(from.currency)}`;
-      if (tf) $('#r-to-fx-label').textContent = `Valor recebido em ${curSym(to.currency)}`;
+      const fm = isMulti(from), tm = isMulti(to);
+      $('#r-cur-box').hidden = !fm && !tm;
+      $('#r-from-cur-box').style.visibility = fm ? '' : 'hidden';
+      $('#r-to-cur-box').style.visibility = tm ? '' : 'hidden';
+      const fc = fm ? fromCur() : 'BRL', tc = tm ? toCur() : 'BRL';
+      $('#r-fx-box').hidden = fc === 'BRL' && tc === 'BRL';
+      $('#r-from-fx').style.visibility = fc !== 'BRL' ? '' : 'hidden';
+      $('#r-to-fx').style.visibility = tc !== 'BRL' ? '' : 'hidden';
+      if (fc !== 'BRL') $('#r-from-fx-label').textContent = `Valor enviado em ${curSym(fc)}`;
+      if (tc !== 'BRL') $('#r-to-fx-label').textContent = `Valor recebido em ${curSym(tc)}`;
       const brl = parseMoney($('#r-amount').value);
-      const rates = [[ff, from, $('#r-from-f')], [tf, to, $('#r-to-f')]]
-        .filter(([on, , el]) => on && brl > 0 && parseMoney(el.value) > 0)
-        .map(([, a, el]) => `câmbio ${fmtRate(brl / parseMoney(el.value))} R$/${curSym(a.currency)}`);
+      const rates = [[fc, $('#r-from-f')], [tc, $('#r-to-f')]]
+        .filter(([c, el]) => c !== 'BRL' && brl > 0 && parseMoney(el.value) > 0)
+        .map(([c, el]) => `câmbio ${fmtRate(brl / parseMoney(el.value))} R$/${curSym(c)}`);
       $('#r-fx-hint').textContent = rates.join(' · ');
     };
     ['#r-amount', '#r-from-f', '#r-to-f'].forEach((sel) => $(sel).addEventListener('input', refreshFx));
@@ -888,8 +918,11 @@ async function transferForm(preset = {}) {
         date: $('#r-date').value, description: $('#r-desc').value.trim(),
         invoice: box.hidden ? null : invSel.value,
       };
-      if (!$('#r-from-fx').hidden) body.from_foreign_amount = parseMoney($('#r-from-f').value);
-      if (!$('#r-to-fx').hidden) body.to_foreign_amount = parseMoney($('#r-to-f').value);
+      const fm = isMulti(byId(body.from_id)), tm = isMulti(byId(body.to_id));
+      body.from_currency = fm ? fromCur() : 'BRL';
+      body.to_currency = tm ? toCur() : 'BRL';
+      if (body.from_currency !== 'BRL') body.from_foreign_amount = parseMoney($('#r-from-f').value);
+      if (body.to_currency !== 'BRL') body.to_foreign_amount = parseMoney($('#r-to-f').value);
       for (const k of ['from_foreign_amount', 'to_foreign_amount']) {
         if (k in body && !(body[k] > 0)) return toast('Informe o valor na moeda estrangeira', true);
       }
@@ -901,7 +934,72 @@ async function transferForm(preset = {}) {
   });
 }
 
+// ───────────── Conversão entre moedas (conta com múltiplas moedas) ─────────────
+function exchangeForm(acc) {
+  openModal(`
+    <form id="exf">
+      <h3>Converter moeda</h3>
+      <p class="hint" style="margin-top:0">${esc(acc.name)}: troca saldo de uma moeda por outra. Não conta como receita nem despesa.</p>
+      <label>De</label>${curSeg('ex-from', 'BRL')}
+      <input class="amount-input" id="ex-from-v" inputmode="decimal" placeholder="0,00" style="margin-top:8px" autofocus required>
+      <label>Para</label>${curSeg('ex-to', 'EUR')}
+      <input class="amount-input" id="ex-to-v" inputmode="decimal" placeholder="0,00" style="margin-top:8px" required>
+      <div id="ex-brl-box" hidden>
+        <label>Valor em R$ (opcional)</label>
+        <input id="ex-brl" inputmode="decimal" placeholder="usa o custo médio do saldo de origem">
+      </div>
+      <div class="hint" id="ex-rate"></div>
+      <div class="grid2">
+        <div><label>Data</label><input type="date" id="ex-date" value="${today()}" required></div>
+        <div><label>Descrição</label><input id="ex-desc" maxlength="120" placeholder="Automática se vazio"></div>
+      </div>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" id="ex-cancel">Cancelar</button>
+        <button class="btn" type="submit">Converter</button>
+      </div>
+    </form>`, () => {
+    const paint = () => {
+      const fc = fromCur(), tc = toCur();
+      $('#ex-brl-box').hidden = fc === 'BRL' || tc === 'BRL';
+      const f = parseMoney($('#ex-from-v').value), t = parseMoney($('#ex-to-v').value);
+      $('#ex-rate').textContent = f > 0 && t > 0 && fc !== tc
+        ? (fc === 'BRL' ? `câmbio ${fmtRate(f / t)} R$/${curSym(tc)}`
+          : tc === 'BRL' ? `câmbio ${fmtRate(t / f)} R$/${curSym(fc)}`
+            : `1 ${curSym(fc)} = ${fmtRate(t / f)} ${curSym(tc)}`)
+        : '';
+    };
+    const fromCur = bindSeg($('#ex-from'), paint);
+    const toCur = bindSeg($('#ex-to'), paint);
+    ['#ex-from-v', '#ex-to-v'].forEach((sel) => $(sel).addEventListener('input', paint));
+    $('#ex-cancel').onclick = () => modal.close();
+    $('#exf').onsubmit = async (e) => {
+      e.preventDefault();
+      const body = {
+        account_id: acc.id, from_currency: fromCur(), to_currency: toCur(),
+        from_amount: parseMoney($('#ex-from-v').value), to_amount: parseMoney($('#ex-to-v').value),
+        date: $('#ex-date').value, description: $('#ex-desc').value.trim(),
+      };
+      if (body.from_currency === body.to_currency) return toast('Escolha moedas diferentes', true);
+      if (!(body.from_amount > 0) || !(body.to_amount > 0)) return toast('Informe os dois valores', true);
+      const brl = parseMoney($('#ex-brl').value);
+      if (!$('#ex-brl-box').hidden && brl > 0) body.amount = brl;
+      try {
+        await api('/api/exchanges', { method: 'POST', body });
+        await afterChange(`Convertido: ${moneyIn(body.from_amount, body.from_currency)} → ${moneyIn(body.to_amount, body.to_currency)}`);
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+}
+
 // ───────────── Formulário de conta / cartão ─────────────
+function initialOf(acc, cur) {
+  if (!acc) return null;
+  let init = acc.initial_balances;
+  if (typeof init === 'string') { try { init = JSON.parse(init); } catch { init = null; } }
+  return init?.[cur] || null;
+}
+
 function accountForm(acc = null, kind = acc?.kind || 'bank') {
   const isCard = kind === 'card';
   const color = acc?.color || (isCard ? COLORS[2] : COLORS[0]);
@@ -910,10 +1008,8 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
       <h3>${acc ? `Editar ${isCard ? 'cartão' : 'conta'}` : (isCard ? 'Novo cartão' : 'Nova conta')}</h3>
       <label>Nome</label>
       <input id="a-name" value="${esc(acc?.name)}" maxlength="60" required placeholder="${isCard ? 'Ex.: Nubank Visa' : 'Ex.: Itaú'}" autofocus>
-      <label>Moeda</label>
-      <select id="a-cur">${Object.entries(CURRENCIES).map(([k, c]) => `<option value="${k}" ${(acc?.currency || 'BRL') === k ? 'selected' : ''}>${c.name} (${c.sym})</option>`).join('')}</select>
       ${isCard ? `
-        <label id="a-limit-label">Limite (opcional)</label>
+        <label>Limite (opcional)</label>
         <input id="a-limit" inputmode="decimal" placeholder="0,00" value="${moneyInput(acc?.credit_limit)}">
         <div class="grid2">
           <div><label>Dia de fechamento</label><input id="a-close" type="number" min="1" max="31" required value="${acc?.closing_day ?? ''}"></div>
@@ -921,15 +1017,25 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
         </div>
         <div class="hint">A fatura leva o nome do mês em que fecha. Compras a partir do dia de fechamento entram na fatura do mês seguinte.</div>
       ` : `
-        <div id="a-init-fx" hidden>
-          <label id="a-init-f-label">Saldo inicial na moeda</label>
-          <input id="a-init-f" inputmode="decimal" placeholder="0,00" value="${moneyInput(acc?.initial_balance_foreign || null)}">
-          <label>Taxa (R$ por unidade)</label>
-          <input id="a-init-rate" inputmode="decimal" placeholder="ex.: 6,20" value="${acc?.initial_balance_foreign ? rateInput(acc.initial_balance / acc.initial_balance_foreign) : ''}">
-        </div>
         <label id="a-init-label">Saldo inicial</label>
         <input id="a-init" inputmode="decimal" placeholder="0,00" value="${moneyInput(acc?.initial_balance ?? null)}">
         <div class="hint">Saldo da conta antes do primeiro lançamento que você vai registrar. Use "-" para negativo.</div>
+        <label class="check" style="margin-top:14px"><input type="checkbox" id="a-multi" ${acc?.multi_currency ? 'checked' : ''}> Múltiplas moedas (Real, Euro e Dólar)</label>
+        <div class="hint">Para contas como Wise ou Nomad: saldos separados em R$, € e US$, lançamentos em qualquer moeda e conversão entre elas.</div>
+        <div id="a-multi-box" hidden>
+          ${['EUR', 'USD'].map((cur) => {
+            const i = initialOf(acc, cur);
+            return `<div class="init-fx">
+              <div class="init-fx-title">Saldo inicial em ${CURRENCIES[cur].name} (${curSym(cur)})</div>
+              <div class="grid3">
+                <div><label>Valor em ${curSym(cur)}</label><input id="a-${cur}-f" inputmode="decimal" placeholder="0,00" value="${i ? moneyInput(i.amount) : ''}"></div>
+                <div><label>Taxa</label><input id="a-${cur}-rate" inputmode="decimal" placeholder="ex.: ${cur === 'EUR' ? '6,20' : '5,40'}" value="${i?.amount ? rateInput(i.brl / i.amount) : ''}"></div>
+                <div><label>Em R$</label><input id="a-${cur}-brl" inputmode="decimal" placeholder="0,00" value="${i ? moneyInput(i.brl) : ''}"></div>
+              </div>
+            </div>`;
+          }).join('')}
+          <div class="hint">A taxa aqui vale só para o saldo inicial. Cada lançamento tem a sua própria taxa.</div>
+        </div>
       `}
       <label>Cor</label>
       <input type="color" id="a-color" value="${esc(color)}">
@@ -942,17 +1048,16 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
       </div>
     </form>`, () => {
     $('#a-cancel').onclick = () => modal.close();
-    const curSel = $('#a-cur');
-    if (!isCard) bindFx($('#a-init-f'), $('#a-init-rate'), $('#a-init'));
-    const refreshCur = () => {
-      const cur = curSel.value, fx = cur !== 'BRL';
-      if (isCard) { $('#a-limit-label').textContent = `Limite${fx ? ` em ${curSym(cur)}` : ''} (opcional)`; return; }
-      $('#a-init-fx').hidden = !fx;
-      $('#a-init-f-label').textContent = `Saldo inicial em ${curSym(cur)}`;
-      $('#a-init-label').textContent = fx ? 'Saldo inicial em R$ (para os totais do app)' : 'Saldo inicial';
-    };
-    curSel.onchange = refreshCur;
-    refreshCur();
+    if (!isCard) {
+      for (const cur of ['EUR', 'USD']) bindFx($(`#a-${cur}-f`), $(`#a-${cur}-rate`), $(`#a-${cur}-brl`));
+      const refreshMulti = () => {
+        const on = $('#a-multi').checked;
+        $('#a-multi-box').hidden = !on;
+        $('#a-init-label').textContent = on ? 'Saldo inicial em reais (R$)' : 'Saldo inicial';
+      };
+      $('#a-multi').onchange = refreshMulti;
+      refreshMulti();
+    }
     if (acc) {
       $('#a-del').onclick = async () => {
         if (!await ask(`Excluir "${acc.name}" e TODOS os seus lançamentos? Isso não pode ser desfeito.\n\nDica: se quiser só esconder, use "Arquivar".`)) return;
@@ -966,7 +1071,7 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
     }
     $('#af').onsubmit = async (e) => {
       e.preventDefault();
-      const body = { kind, name: $('#a-name').value.trim(), color: $('#a-color').value, archived: !!$('#a-arch')?.checked, currency: curSel.value };
+      const body = { kind, name: $('#a-name').value.trim(), color: $('#a-color').value, archived: !!$('#a-arch')?.checked };
       if (isCard) {
         const lim = $('#a-limit').value.trim();
         body.credit_limit = lim ? parseMoney(lim) : null;
@@ -977,11 +1082,18 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
         const ini = $('#a-init').value.trim();
         body.initial_balance = ini ? parseMoney(ini) : 0;
         if (Number.isNaN(body.initial_balance)) return toast('Saldo inicial inválido', true);
-        if (curSel.value !== 'BRL') {
-          const f = $('#a-init-f').value.trim();
-          body.initial_balance_foreign = f ? parseMoney(f) : 0;
-          if (Number.isNaN(body.initial_balance_foreign)) return toast('Saldo inicial na moeda inválido', true);
-          if (body.initial_balance_foreign && !ini) return toast('Informe a taxa ou o saldo inicial em R$', true);
+        body.multi_currency = $('#a-multi').checked;
+        if (body.multi_currency) {
+          body.initial_balances = {};
+          for (const cur of ['EUR', 'USD']) {
+            const f = $(`#a-${cur}-f`).value.trim();
+            if (!f) continue;
+            const amount = parseMoney(f), brl = parseMoney($(`#a-${cur}-brl`).value), rate = parseRate($(`#a-${cur}-rate`).value);
+            if (Number.isNaN(amount)) return toast(`Saldo inicial em ${curSym(cur)} inválido`, true);
+            if (!amount) continue;
+            if (!(brl) && !(rate > 0)) return toast(`Informe a taxa do saldo inicial em ${curSym(cur)}`, true);
+            body.initial_balances[cur] = brl ? { amount, brl } : { amount, rate };
+          }
         }
       }
       try {
@@ -1055,7 +1167,7 @@ paintThemeButton();
 
 initNotes({ api, ask, icon, toast });
 initImport({
-  api, ask, toast, money, moneyIn, isFx, esc, openModal, afterChange, ensureAccounts, accountOptions,
+  api, ask, toast, money, moneyIn, isMulti, esc, openModal, afterChange, ensureAccounts, accountOptions,
   accounts: () => state.accounts || [],
   currentAccountId: () => state.ctx.account_id,
 });
