@@ -270,6 +270,8 @@ async function route(request, env, url) {
   if (p === '/api/export' && m === 'GET') return json(await exportAll(env));
   if (p === '/api/import' && m === 'POST') return await importTransactions(env, await readBody(request));
   if ((r = p.match(/^\/api\/imports\/([0-9a-f-]{36})$/)) && m === 'DELETE') return json(await undoImport(env, r[1]));
+  if (p === '/api/sql' && m === 'POST') return json(await runSql(env, await readBody(request)));
+  if (p === '/api/sql/schema' && m === 'GET') return json(await sqlSchema(env));
   if (p === '/api/notes' && m === 'GET') return json(await listNotes(env));
   if (p === '/api/notes' && m === 'POST') return json(await saveNote(env, null, await readBody(request)), 201);
   if ((r = p.match(/^\/api\/notes\/(\d+)$/))) {
@@ -989,4 +991,105 @@ async function undoImport(env, id) {
   const r = await env.DB.prepare('DELETE FROM transactions WHERE import_id = ?').bind(id).run();
   if (!r.meta.changes) throw new HttpError(404, 'Importação não encontrada (talvez já tenha sido desfeita)');
   return { ok: true, deleted: r.meta.changes };
+}
+
+// ───────────────────────── Queries (SQL livre) ─────────────────────────
+// Executa uma instrução SQL por vez. Leituras rodam direto; instruções que alteram o banco
+// só rodam com allow_write (o app pede confirmação). As tabelas de login (auth, sessions)
+// e as internas não podem ser consultadas nem alteradas por aqui.
+
+const SQL_MAX_ROWS = 2000;
+const WRITE_WORDS = /\b(insert|update|delete|replace|upsert|drop|alter|create|attach|detach|vacuum|reindex|analyze)\b/i;
+const HIDDEN_TABLES = /\b(auth|sessions)\b/i;
+const INTERNAL_TABLES = /\b(d1_migrations|sqlite_\w+|_cf_\w+)\b/i;
+
+// remove comentários e o conteúdo de strings ('...'); "identificadores" viram nomes simples
+export function sqlSkeleton(sql) {
+  let out = '', i = 0;
+  while (i < sql.length) {
+    const c = sql[i], n = sql[i + 1];
+    if (c === '-' && n === '-') { while (i < sql.length && sql[i] !== '\n') i++; out += ' '; continue; }
+    if (c === '/' && n === '*') { const e = sql.indexOf('*/', i + 2); i = e < 0 ? sql.length : e + 2; out += ' '; continue; }
+    if (c === "'") {
+      i++;
+      while (i < sql.length) { if (sql[i] === "'" && sql[i + 1] === "'") i += 2; else if (sql[i] === "'") { i++; break; } else i++; }
+      out += "''"; continue;
+    }
+    if (c === '"' || c === '`' || c === '[') {
+      const close = c === '[' ? ']' : c;
+      const e = sql.indexOf(close, i + 1);
+      out += ` ${sql.slice(i + 1, e < 0 ? sql.length : e)} `;
+      i = e < 0 ? sql.length : e + 1; continue;
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
+export function classifySql(sql) {
+  const sk = sqlSkeleton(String(sql || '')).trim().replace(/;\s*$/, '').trim();
+  if (!sk) return { error: 'Escreva uma instrução SQL' };
+  if (sk.includes(';')) return { error: 'Execute uma instrução por vez (há mais de um ";")' };
+  const first = (sk.match(/^[a-z]+/i) || [''])[0].toLowerCase();
+  const pragmaSet = first === 'pragma' && sk.includes('=');
+  const read = ['select', 'with', 'pragma', 'explain', 'values'].includes(first) && !WRITE_WORDS.test(sk) && !pragmaSet;
+  if (HIDDEN_TABLES.test(sk)) return { error: 'As tabelas de login (auth e sessions) não podem ser acessadas por aqui' };
+  if (!read && INTERNAL_TABLES.test(sk)) return { error: 'Tabelas internas (d1_migrations, sqlite_…) não podem ser alteradas' };
+  return { read, keyword: first };
+}
+
+const cleanDbError = (msg) => String(msg || 'Erro no SQL')
+  .replace(/^D1_ERROR:\s*/i, '').replace(/:\s*SQLITE_\w+(:.*)?$/i, '').replace(/^Error:\s*/i, '').trim();
+
+const sqlValue = (v) => (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ? `[blob ${v.byteLength} bytes]` : v);
+
+async function runSql(env, b) {
+  const sql = String(b.sql || '').trim();
+  req(sql.length <= 20000, 'SQL muito longo');
+  const c = classifySql(sql);
+  if (c.error) throw new HttpError(400, c.error);
+  if (!c.read && !b.allow_write) {
+    return { needs_confirmation: true, keyword: c.keyword.toUpperCase() };
+  }
+  const started = Date.now();
+  try {
+    const stmt = env.DB.prepare(sql);
+    if (c.read) {
+      const raw = await stmt.raw({ columnNames: true });
+      const columns = raw[0] || [];
+      const all = raw.slice(1);
+      return {
+        read: true, columns,
+        rows: all.slice(0, SQL_MAX_ROWS).map((r) => r.map(sqlValue)),
+        row_count: all.length, truncated: all.length > SQL_MAX_ROWS, duration_ms: Date.now() - started,
+      };
+    }
+    const res = await stmt.all();
+    const rows = res.results || [];
+    const columns = rows.length ? Object.keys(rows[0]) : [];
+    return {
+      read: false, columns,
+      rows: rows.slice(0, SQL_MAX_ROWS).map((r) => columns.map((k) => sqlValue(r[k]))),
+      row_count: rows.length, truncated: rows.length > SQL_MAX_ROWS,
+      changes: res.meta?.changes ?? 0, last_row_id: res.meta?.last_row_id ?? null, duration_ms: Date.now() - started,
+    };
+  } catch (e) {
+    throw new HttpError(400, cleanDbError(e.message));
+  }
+}
+
+async function sqlSchema(env) {
+  const { results: tables } = await env.DB.prepare(
+    `SELECT name, type FROM sqlite_master
+     WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'
+       AND name NOT IN ('auth', 'sessions', 'd1_migrations')
+     ORDER BY name`
+  ).all();
+  if (!tables.length) return [];
+  const cols = await env.DB.batch(tables.map((t) => env.DB.prepare(`PRAGMA table_info("${t.name.replace(/"/g, '""')}")`)));
+  const counts = await env.DB.batch(tables.map((t) => env.DB.prepare(`SELECT COUNT(*) AS n FROM "${t.name.replace(/"/g, '""')}"`)));
+  return tables.map((t, i) => ({
+    name: t.name, type: t.type, rows: counts[i].results[0]?.n ?? null,
+    columns: cols[i].results.map((c) => ({ name: c.name, type: c.type, pk: !!c.pk, notnull: !!c.notnull })),
+  }));
 }

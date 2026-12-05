@@ -2,6 +2,7 @@
 
 import { initNotes, loadNotes, clearNotes, newNote } from './notes.js';
 import { initImport, openImport, parseAmount } from './import.js';
+import { initQueries, renderQueries } from './queries.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -325,10 +326,12 @@ async function render() {
   const { path, q } = parseHash();
   let m;
   state.ctx = {};
+  document.body.classList.toggle('page-queries', path === '/queries');
   try {
     if ((m = path.match(/^\/conta\/(\d+)$/))) await bankView(id, Number(m[1]), q);
     else if ((m = path.match(/^\/cartao\/(\d+)$/))) await cardView(id, Number(m[1]), q);
     else if (path === '/lancamentos') await searchView(id);
+    else if (path === '/queries') { setHeader('Queries', { icon: 'database' }); await renderQueries(view); }
     else await homeView(id);
     if (!stale(id)) renderSidebar(path);
   } catch (e) {
@@ -356,6 +359,7 @@ async function renderSidebar(path = parseHash().path) {
     <a class="sb-brand" href="#/"><img src="/icons/logo-64.png" alt="" width="30" height="30">fin</a>
     ${link('#/', '<i class="ph-light ph-house sb-ic" aria-hidden="true"></i><span class="nm">Início</span>')}
     ${link('#/lancamentos', '<i class="ph-light ph-list-bullets sb-ic" aria-hidden="true"></i><span class="nm">Lançamentos</span>')}
+    ${link('#/queries', '<i class="ph-light ph-database sb-ic" aria-hidden="true"></i><span class="nm">Queries</span>')}
     <div class="sb-sec"><i class="ph-light ph-bank" aria-hidden="true"></i>Contas</div>
     ${banks.map((a) => link(`#/conta/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${a.balance < 0 ? ' out' : ''}">${money(a.balance)}</span>`)).join('')}
     <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="bank"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Nova conta</a>
@@ -1166,6 +1170,7 @@ systemDark.addEventListener('change', paintThemeButton);
 paintThemeButton();
 
 initNotes({ api, ask, icon, toast });
+initQueries({ api, ask, icon, invalidate: () => { state.accounts = null; state.categories = null; } });
 initImport({
   api, ask, toast, money, moneyIn, isMulti, esc, openModal, afterChange, ensureAccounts, accountOptions,
   accounts: () => state.accounts || [],

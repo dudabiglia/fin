@@ -16,12 +16,24 @@ class Stmt {
     }
     return [this.db.prepare(this.sql), this._norm()];
   }
-  async all() { const [s, a] = this._prep(); return { results: s.all(...a).map((r) => ({ ...r })), success: true, meta: {} }; }
+  async all() {
+    const [s, a] = this._prep();
+    if (s.columns().length) return { results: s.all(...a).map((r) => ({ ...r })), success: true, meta: {} };
+    const r = s.run(...a);   // instrução sem colunas (UPDATE/DELETE…): D1 informa as alterações em meta
+    return { results: [], success: true, meta: { changes: r.changes, last_row_id: Number(r.lastInsertRowid) } };
+  }
   async first(col) { const [s, a] = this._prep(); const r = s.get(...a); if (!r) return null; return col ? r[col] : { ...r }; }
+  async raw({ columnNames = false } = {}) {
+    const [s, a] = this._prep();
+    s.setReturnArrays?.(true);
+    const rows = s.all(...a);
+    const cols = s.columns().map((c) => c.name);
+    const arr = rows.map((r) => (Array.isArray(r) ? r : cols.map((c) => r[c])));
+    return columnNames ? [cols, ...arr] : arr;
+  }
   async run() {
     const [s, a] = this._prep();
-    const isSelect = /^\s*SELECT/i.test(this.sql);
-    if (isSelect) return { results: s.all(...a).map((r) => ({ ...r })), success: true, meta: {} };
+    if (s.columns().length) return { results: s.all(...a).map((r) => ({ ...r })), success: true, meta: {} };
     const r = s.run(...a);
     return { success: true, results: [], meta: { last_row_id: Number(r.lastInsertRowid), changes: r.changes } };
   }

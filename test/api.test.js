@@ -384,3 +384,62 @@ test('contas com múltiplas moedas', async () => {
   assert.equal(uber.currency, 'USD');
   assert.equal(uber.account_multi, 1);
 });
+
+test('queries (SQL livre)', async () => {
+  const env = { DB: createD1(MIG) };
+  const api = client(env);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'select 1' }), (e) => e.status === 401);
+  await api('POST', '/api/auth/setup', { password: 'minha-senha-123' });
+  const acc = await api('POST', '/api/accounts', { name: 'Nubank', kind: 'bank' });
+  await api('POST', '/api/transactions', { account_id: acc.id, type: 'out', amount: 1890, description: "Padaria do Zé's", date: '2026-11-03' });
+  await api('POST', '/api/transactions', { account_id: acc.id, type: 'out', amount: 5000, description: 'Mercado', date: '2026-11-04' });
+
+  // leitura: colunas na ordem, inclusive repetidas
+  const r = await api('POST', '/api/sql', { sql: 'select t.id, a.id, t.description, t.amount / 100.0 as valor, null as nada from transactions t join accounts a on a.id = t.account_id order by t.id' });
+  assert.deepEqual(r.columns, ['id', 'id', 'description', 'valor', 'nada']);
+  assert.equal(r.row_count, 2);
+  assert.deepEqual(r.rows[0], [1, 1, "Padaria do Zé's", 18.9, null]);
+  assert.equal(r.read, true);
+  // resultado vazio ainda traz as colunas
+  assert.deepEqual((await api('POST', '/api/sql', { sql: "select id, name from accounts where name = 'x';" })).columns, ['id', 'name']);
+  assert.equal((await api('POST', '/api/sql', { sql: 'pragma table_info(accounts)' })).read, true);
+  assert.ok((await api('POST', '/api/sql', { sql: "select name from sqlite_master where type = 'table'" })).row_count >= 4);
+
+  // escrita pede confirmação; com allow_write executa
+  const pend = await api('POST', '/api/sql', { sql: "update transactions set category = 'Mercado' where description = 'Mercado'" });
+  assert.equal(pend.needs_confirmation, true);
+  assert.equal(pend.keyword, 'UPDATE');
+  assert.equal((await api('GET', '/api/transactions?q=Mercado')).items[0].category, null);   // nada mudou ainda
+  const done = await api('POST', '/api/sql', { sql: "update transactions set category = 'Mercado' where description = 'Mercado'", allow_write: true });
+  assert.equal(done.changes, 1);
+  // escrita disfarçada dentro de WITH também pede confirmação
+  assert.equal((await api('POST', '/api/sql', { sql: 'with x as (select 1) delete from notes' })).needs_confirmation, true);
+  assert.equal((await api('POST', '/api/sql', { sql: 'pragma foreign_keys = off' })).needs_confirmation, true);
+  // palavras de escrita dentro de strings ou comentários não contam
+  assert.equal((await api('POST', '/api/sql', { sql: "select 'delete from x' as a -- drop table y\n" })).read, true);
+  // RETURNING devolve linhas
+  const ins = await api('POST', '/api/sql', { sql: "insert into notes (content) values ('via sql') returning id, content", allow_write: true });
+  assert.deepEqual(ins.columns, ['id', 'content']);
+  assert.equal(ins.rows[0][1], 'via sql');
+
+  // bloqueios
+  await assert.rejects(api('POST', '/api/sql', { sql: 'select * from auth' }), /login/);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'select * from "sessions"' }), /login/);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'delete from auth', allow_write: true }), /login/);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'drop table d1_migrations', allow_write: true }), /internas/);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'select 1; select 2' }), /uma instrução por vez/);
+  await assert.rejects(api('POST', '/api/sql', { sql: '   ' }), /Escreva/);
+  await assert.rejects(api('POST', '/api/sql', { sql: 'select * from nao_existe' }), /no such table/);
+  // a senha continua funcionando
+  assert.deepEqual(await api('GET', '/api/auth/status'), { configured: true, authenticated: true });
+
+  // esquema: tabelas visíveis, sem auth/sessions/migrations
+  const schema = await api('GET', '/api/sql/schema');
+  const names = schema.map((t) => t.name);
+  assert.ok(names.includes('transactions') && names.includes('accounts') && names.includes('notes'));
+  assert.ok(!names.includes('auth') && !names.includes('sessions') && !names.includes('d1_migrations'));
+  const tx = schema.find((t) => t.name === 'transactions');
+  assert.equal(tx.rows, 2);
+  assert.ok(tx.columns.some((c) => c.name === 'amount' && c.type === 'INTEGER'));
+  assert.equal(tx.columns.find((c) => c.name === 'id').pk, true);
+});
