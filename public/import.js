@@ -1,5 +1,5 @@
 // fin — importação de lançamentos a partir de CSV
-// Formato fixo: o arquivo deve ter exatamente as colunas data, description, category, amount e
+// Formato fixo: o arquivo deve ter exatamente as colunas date, description, category, amount e
 // account_id (em qualquer ordem). Cada uma vai para o campo correspondente de transactions.
 // O arquivo é lido e validado no navegador; o servidor valida de novo e grava.
 
@@ -110,7 +110,7 @@ export function parseAmount(s) {
 // ───────── formato do arquivo ─────────
 // coluna do CSV → campo da tabela transactions
 export const COLUMNS = [
-  ['data', 'date', 'data do lançamento: aaaa-mm-dd ou dd/mm/aaaa'],
+  ['date', 'date', 'data do lançamento: aaaa-mm-dd ou dd/mm/aaaa'],
   ['description', 'description', 'descrição (obrigatória)'],
   ['category', 'category', 'categoria (pode ficar vazia)'],
   ['amount', 'amount', 'valor em reais; negativo = saída, positivo = entrada'],
@@ -141,8 +141,8 @@ export function buildRows(data, index, accounts, signMode = 'neg-out') {
     const get = (c) => String(cells[index[c]] ?? '').trim();
     try {
       if (cells.length !== width) throw new Error(`${cells.length} colunas (esperado ${width}). Se o valor usa vírgula decimal, use ; como separador ou coloque o valor entre aspas`);
-      const date = parseDate(get('data'));
-      if (!date) throw new Error(`data inválida "${get('data')}"`);
+      const date = parseDate(get('date'));
+      if (!date) throw new Error(`date inválida "${get('date')}"`);
       const description = get('description');
       if (!description) throw new Error('description vazia');
       const cents = parseAmount(get('amount'));
