@@ -1170,7 +1170,7 @@ systemDark.addEventListener('change', paintThemeButton);
 paintThemeButton();
 
 initNotes({ api, ask, icon, toast });
-initQueries({ api, ask, icon, invalidate: () => { state.accounts = null; state.categories = null; } });
+initQueries({ api, ask, icon, toast, invalidate: () => { state.accounts = null; state.categories = null; } });
 initImport({
   api, ask, toast, money, moneyIn, isMulti, esc, openModal, afterChange, ensureAccounts, accountOptions,
   accounts: () => state.accounts || [],

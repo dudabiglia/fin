@@ -61,6 +61,32 @@ function toCSV(res) {
   return [res.columns.map(q).join(';'), ...res.rows.map((r) => r.map(q).join(';'))].join('\r\n');
 }
 
+// tabela separada por tabulação: cola direto no Excel / Numbers / Google Sheets
+function toTSV(res) {
+  const q = (v) => {
+    if (v === null || v === undefined) return '';
+    const s = typeof v === 'number' ? String(v).replace('.', ',') : String(v);
+    return /[\t"\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  return [res.columns.map(q).join('\t'), ...res.rows.map((r) => r.map(q).join('\t'))].join('\n');
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // alternativa para navegadores sem acesso à área de transferência
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.append(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    if (!ok) throw new Error('Não foi possível copiar');
+  }
+}
+
 function download(name, text) {
   const blob = new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');
@@ -80,10 +106,6 @@ export async function renderQueries(view) {
 
   view.innerHTML = `
     <div class="q-layout">
-      <details class="card q-schema" open>
-        <summary>Tabelas</summary>
-        <div id="q-tables"><div class="hint">Carregando…</div></div>
-      </details>
       <section class="q-main">
         <div class="card q-editor">
           <textarea id="q-sql" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Instrução SQL">${esc(draft)}</textarea>
@@ -97,6 +119,10 @@ export async function renderQueries(view) {
         </div>
         <div id="q-result"></div>
       </section>
+      <details class="card q-schema" open>
+        <summary>Tabelas</summary>
+        <div id="q-tables"><div class="hint">Carregando…</div></div>
+      </details>
     </div>`;
 
   const ta = view.querySelector('#q-sql');
@@ -171,13 +197,23 @@ export async function renderQueries(view) {
     out.innerHTML = `
       <div class="q-info">
         <span>${info.join(' · ')}</span>
-        ${res.columns.length ? `<button class="link" id="q-csv">${d.icon('download-simple')} Exportar CSV</button>` : ''}
+        ${res.columns.length ? `<span class="q-actions">
+          <button class="link" id="q-copy" title="Copiar a tabela (cola direto em planilhas)">${d.icon('copy')} Copiar</button>
+          <button class="link" id="q-csv">${d.icon('download-simple')} Exportar CSV</button>
+        </span>` : ''}
       </div>
       ${res.columns.length ? `<div class="card q-table-wrap"><table class="q-table">
         <thead><tr><th class="rn">#</th>${res.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
         <tbody>${res.rows.length ? res.rows.map((r, i) => `<tr><td class="rn">${i + 1}</td>${r.map(cellHtml).join('')}</tr>`).join('')
           : `<tr><td class="rn"></td><td colspan="${res.columns.length}" class="muted">Nenhuma linha</td></tr>`}</tbody>
       </table></div>` : `<div class="card q-msg">${d.icon('check-circle')} Instrução executada.</div>`}`;
+    const copy = out.querySelector('#q-copy');
+    if (copy) copy.onclick = async () => {
+      try {
+        await copyText(toTSV(res));
+        d.toast(`${res.rows.length} linha${res.rows.length === 1 ? '' : 's'} copiada${res.rows.length === 1 ? '' : 's'}`);
+      } catch (e) { d.toast(e.message, true); }
+    };
     const csv = out.querySelector('#q-csv');
     if (csv) csv.onclick = () => download(`consulta-fin-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`, toCSV(res));
   }
