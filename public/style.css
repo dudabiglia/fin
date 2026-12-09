@@ -406,3 +406,13 @@ body.page-queries .fab { display: none; }
 .q-table .rn { color: var(--muted); font-size: 11.5px; text-align: right; background: var(--bg); position: sticky; left: 0; }
 .q-table th.rn { z-index: 2; }
 .q-table tbody tr:hover td { background: var(--soft); }
+
+.im-cols { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 4px 0 8px; }
+.im-cols td { padding: 3px 6px 3px 0; vertical-align: top; }
+.im-cols code, .im-ids code, .im-header-error code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; background: var(--bg); padding: 1px 5px; border-radius: 5px; }
+.im-ids { font-size: 13.5px; margin-bottom: 4px; }
+.im-ids summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+.im-ids div { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 6px 0 2px; }
+.im-header-error { max-height: none; }
+.im-header-error div { margin-top: 4px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }

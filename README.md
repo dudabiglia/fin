@@ -10,7 +10,7 @@
 - **Busca**: por texto, conta, tipo, categoria e período, com totais de entradas e saídas.
 - **Transferências** entre contas. Elas não entram como receita nem como despesa.
 - **Backup**: exporta todos os dados em JSON (link no rodapé da tela inicial).
-- **Importar CSV**: importa lançamentos de extratos e faturas (datas `dd/mm/aaaa` ou `aaaa-mm-dd`, valores `1.234,56` ou `1234.56`, arquivos UTF-8 ou Latin-1). Mostra uma prévia, pula o que já existe no banco e permite desfazer a importação.
+- **Importar CSV**: o arquivo deve ter exatamente as colunas `data,description,category,amount,account_id` (qualquer ordem, nenhuma a mais), que vão para `date`, `description`, `category`, `amount` e `account_id`. Datas `aaaa-mm-dd` ou `dd/mm/aaaa`; `amount` em reais, negativo = saída. Mostra prévia, pula o que já existe e permite desfazer a importação.
 - **Contas com múltiplas moedas**: ao criar uma conta, ative "Múltiplas moedas" para ter saldos separados em R$, € e US$ (como Wise ou Nomad). Cada lançamento escolhe a moeda e tem sua própria taxa (preencha valor na moeda + taxa ou valor em R$). O botão **Converter** troca saldo entre moedas sem contar como receita/despesa; de € para US$ o valor em R$ usa o custo médio do saldo de origem. Os totais do app usam reais. Cartões são só em reais.
 - **Queries**: página para rodar SQL direto no banco e ver o resultado numa tabela (com painel de tabelas/colunas, exemplos, histórico e exportação CSV). Instruções que alteram dados pedem confirmação; as tabelas de login (auth, sessions) ficam bloqueadas.
 - **Post-its**: anotações flutuantes que podem ser movidas, redimensionadas e minimizadas.
