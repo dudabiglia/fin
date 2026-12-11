@@ -1117,12 +1117,13 @@ async function saveQuery(env, id, b) {
   const sql = String(b.sql ?? cur?.sql ?? '').trim();
   req(sql, 'A query está vazia');
   req(sql.length <= 20000, 'SQL muito longo');
+  const home = (b.show_on_home ?? cur?.show_on_home) ? 1 : 0;
   if (cur) {
-    await env.DB.prepare("UPDATE saved_queries SET name = ?, sql = ?, updated_at = datetime('now') WHERE id = ?")
-      .bind(name, sql, cur.id).run();
+    await env.DB.prepare("UPDATE saved_queries SET name = ?, sql = ?, show_on_home = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(name, sql, home, cur.id).run();
     return env.DB.prepare('SELECT * FROM saved_queries WHERE id = ?').bind(cur.id).first();
   }
-  const res = await env.DB.prepare('INSERT INTO saved_queries (name, sql) VALUES (?, ?)').bind(name, sql).run();
+  const res = await env.DB.prepare('INSERT INTO saved_queries (name, sql, show_on_home) VALUES (?, ?, ?)').bind(name, sql, home).run();
   return env.DB.prepare('SELECT * FROM saved_queries WHERE id = ?').bind(res.meta.last_row_id).first();
 }
 

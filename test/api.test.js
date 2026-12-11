@@ -460,10 +460,16 @@ test('queries favoritas', async () => {
   assert.equal((await api('PUT', `/api/saved-queries/${a.id}`, { name: 'Mês' })).sql, 'select 3');
   await assert.rejects(api('POST', '/api/saved-queries', { name: '', sql: 'select 1' }), /Nome/);
   await assert.rejects(api('POST', '/api/saved-queries', { name: 'x', sql: '  ' }), /vazia/);
-  assert.equal((await api('GET', '/api/export')).saved_queries.length, 2);
+  assert.equal((await api('GET', '/api/export')).saved_queries.length, 2);   // antes de criar a 'Fixa'
   // a tabela aparece no painel de tabelas e pode ser consultada
   assert.ok((await api('GET', '/api/sql/schema')).some((t) => t.name === 'saved_queries'));
+  // fixar na tela Início
+  assert.equal(a.show_on_home, 0);
+  assert.equal((await api('PUT', `/api/saved-queries/${a.id}`, { show_on_home: true })).show_on_home, 1);
+  assert.equal((await api('PUT', `/api/saved-queries/${a.id}`, { name: 'Renomeada' })).show_on_home, 1);   // mantém
+  assert.equal((await api('POST', '/api/saved-queries', { name: 'Fixa', sql: 'select 9', show_on_home: true })).show_on_home, 1);
+  assert.equal((await api('PUT', `/api/saved-queries/${a.id}`, { show_on_home: false })).show_on_home, 0);
   await api('DELETE', `/api/saved-queries/${a.id}`);
   await assert.rejects(api('DELETE', `/api/saved-queries/${a.id}`), (e) => e.status === 404);
-  assert.equal((await api('GET', '/api/saved-queries')).length, 1);
+  assert.equal((await api('GET', '/api/saved-queries')).length, 2);
 });

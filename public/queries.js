@@ -157,7 +157,7 @@ export async function renderQueries(view) {
     const box = view.querySelector('#q-favs');
     if (!box) return;
     box.innerHTML = favs.length
-      ? favs.map((f) => `<button class="q-fav" data-fav="${f.id}" title="${esc(oneLine(f.sql, 200))}">${d.icon('star')} ${esc(f.name)}</button>`).join('')
+      ? favs.map((f) => `<button class="q-fav" data-fav="${f.id}" title="${esc(oneLine(f.sql, 200))}${f.show_on_home ? ' · na tela Início' : ''}">${d.icon('star')} ${esc(f.name)}${f.show_on_home ? ` <span class="q-home-tag">${d.icon('house')}</span>` : ''}</button>`).join('')
       : '<span class="hint">Salve consultas com <b>Salvar</b> para acessá-las aqui, em qualquer aparelho.</span>';
     box.querySelectorAll('[data-fav]').forEach((b) => {
       b.onclick = () => {
@@ -175,6 +175,7 @@ export async function renderQueries(view) {
     if (currentFav && !fav()) currentFav = null;
     paintFavs();
   }
+  const wanted = Number(new URLSearchParams(location.hash.split('?')[1] || '').get('fav'));
 
   function openSaveDialog() {
     const sql = ta.value.trim();
@@ -185,6 +186,8 @@ export async function renderQueries(view) {
         <h3>${f ? 'Favorita' : 'Salvar como favorita'}</h3>
         <label for="qs-name">Nome</label>
         <input id="qs-name" maxlength="60" required value="${esc(f ? f.name : '')}" placeholder="Ex.: Gastos por categoria" autofocus>
+        <label class="check" style="margin-top:12px"><input type="checkbox" id="qs-home" ${f?.show_on_home ? 'checked' : ''}> Mostrar na tela Início</label>
+        <div class="hint">O resultado aparece como um card na tela Início (só para consultas; queries que alteram dados não rodam lá).</div>
         ${f ? `<p class="hint">${modified() ? 'A query no editor tem alterações em relação à favorita salva.' : 'A query no editor é igual à salva.'}</p>` : ''}
         <pre class="qs-preview">${esc(sql)}</pre>
         <div class="actions">
@@ -195,6 +198,7 @@ export async function renderQueries(view) {
         </div>
       </form>`, (modal) => {
       const name = () => modal.querySelector('#qs-name').value.trim();
+      const home = () => modal.querySelector('#qs-home').checked;
       const done = async (saved, msg) => {
         modal.close();
         if (saved) currentFav = saved.id;
@@ -203,14 +207,14 @@ export async function renderQueries(view) {
       };
       const create = async () => {
         if (!name()) return d.toast('Dê um nome para a favorita', true);
-        try { await done(await d.api('/api/saved-queries', { method: 'POST', body: { name: name(), sql } }), 'Favorita salva'); }
+        try { await done(await d.api('/api/saved-queries', { method: 'POST', body: { name: name(), sql, show_on_home: home() } }), 'Favorita salva'); }
         catch (e) { d.toast(e.message, true); }
       };
       modal.querySelector('#qsf').onsubmit = async (e) => {
         e.preventDefault();
         if (!f) return create();
         if (!name()) return d.toast('Dê um nome para a favorita', true);
-        try { await done(await d.api(`/api/saved-queries/${f.id}`, { method: 'PUT', body: { name: name(), sql } }), 'Favorita atualizada'); }
+        try { await done(await d.api(`/api/saved-queries/${f.id}`, { method: 'PUT', body: { name: name(), sql, show_on_home: home() } }), 'Favorita atualizada'); }
         catch (err) { d.toast(err.message, true); }
       };
       modal.querySelector('#qs-cancel')?.addEventListener('click', () => modal.close());
@@ -283,7 +287,10 @@ export async function renderQueries(view) {
   }
   view.querySelector('#q-run').onclick = () => run();
   view.querySelector('#q-save').onclick = openSaveDialog;
-  loadFavs();
+  loadFavs().then(() => {
+    const f = wanted && favs.find((x) => x.id === wanted);
+    if (f) { currentFav = f.id; setSql(f.sql, true); paintSaveBtn(); }
+  });
 
   function showResult(res) {
     const info = [];
@@ -338,4 +345,57 @@ export async function renderQueries(view) {
   }
   // no celular, o painel começa fechado
   if (matchMedia('(max-width: 899px)').matches) view.querySelector('.q-schema').open = false;
+}
+
+// ───────── favoritas na tela Início ─────────
+const HOME_ROWS = 10;
+const fmtHome = (v) => {
+  if (v === null || v === undefined) return '<span class="muted">—</span>';
+  if (typeof v === 'number') {
+    return Number.isInteger(v) ? v.toLocaleString('pt-BR')
+      : v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  const s = String(v);
+  return esc(s.length > 80 ? `${s.slice(0, 80)}…` : s);
+};
+
+function homeResultHtml(res, id) {
+  if (!res.columns.length || !res.rows.length) return '<div class="hint">Nenhum resultado</div>';
+  if (res.columns.length === 1 && res.rows.length === 1) {
+    return `<div class="hq-big">${fmtHome(res.rows[0][0])}</div><div class="hint">${esc(res.columns[0])}</div>`;
+  }
+  const rows = res.rows.slice(0, HOME_ROWS);
+  const more = res.row_count - rows.length;
+  return `<div class="hq-table-wrap"><table class="hq-table">
+      <thead><tr>${res.columns.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map((r) => `<tr>${r.map((v) => `<td class="${typeof v === 'number' ? 'num' : ''}">${fmtHome(v)}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div>
+    ${more > 0 ? `<div class="hint hq-more">Mostrando ${rows.length} de ${res.row_count} · <a href="#/queries?fav=${id}">ver tudo</a></div>` : ''}`;
+}
+
+// Mostra as favoritas marcadas com "Mostrar na tela Início"; cada uma roda ao abrir a tela.
+export async function renderHomeQueries(box, isStale = () => false) {
+  if (!box) return;
+  let favs;
+  try { favs = await d.api('/api/saved-queries'); } catch { return; }
+  if (isStale() || !box.isConnected) return;
+  const pinned = favs.filter((f) => f.show_on_home);
+  box.innerHTML = pinned.map((f) => `
+    <div class="card hq" data-hq="${f.id}">
+      <h2><span class="hq-title">${d.icon('star')} ${esc(f.name)}</span>
+        <a class="link" href="#/queries?fav=${f.id}" title="Abrir na página Queries">Abrir</a></h2>
+      <div class="hq-body"><div class="hint">Carregando…</div></div>
+    </div>`).join('');
+  await Promise.all(pinned.map(async (f) => {
+    const body = box.querySelector(`[data-hq="${f.id}"] .hq-body`);
+    try {
+      const res = await d.api('/api/sql', { method: 'POST', body: { sql: f.sql } });   // nunca com allow_write
+      if (!body?.isConnected) return;
+      body.innerHTML = res.needs_confirmation
+        ? '<div class="hint">Esta query altera dados e por isso não é executada na tela Início.</div>'
+        : homeResultHtml(res, f.id);
+    } catch (e) {
+      if (body?.isConnected) body.innerHTML = `<div class="hint out">${esc(e.message)}</div>`;
+    }
+  }));
 }

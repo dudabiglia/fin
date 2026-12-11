@@ -2,7 +2,7 @@
 
 import { initNotes, loadNotes, clearNotes, newNote } from './notes.js';
 import { initImport, openImport, parseAmount } from './import.js';
-import { initQueries, renderQueries } from './queries.js';
+import { initQueries, renderQueries, renderHomeQueries } from './queries.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const view = $('#view');
@@ -469,6 +469,8 @@ async function homeView(id) {
         </a>`).join('')}</div>` : ''}
     </div>
 
+    <div id="home-queries"></div>
+
     ${archived.length ? `<div class="card"><h2>Arquivadas</h2>${archived.map((a) => `
       <a class="row click" href="#/${a.kind === 'bank' ? 'conta' : 'cartao'}/${a.id}">
         <div class="dot" style="background:#9aa0a6">${initial(a.name)}</div>
@@ -479,6 +481,7 @@ async function homeView(id) {
   `;
 
   view.querySelectorAll('[data-new]').forEach((b) => { b.onclick = () => accountForm(null, b.dataset.new); });
+  renderHomeQueries($('#home-queries'), () => stale(id));
   view.querySelectorAll('[data-cat]').forEach((a) => {
     a.onclick = () => {
       const m = s.month;
