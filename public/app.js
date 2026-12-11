@@ -492,7 +492,6 @@ async function homeView(id) {
         <div class="v muted">${a.kind === 'bank' ? money(a.balance) : ''}</div></a>`).join('')}</div>` : ''}
     </div>
 
-    <footer class="foot"><a href="/api/export" download="financas-backup.json">Baixar backup (JSON)</a></footer>
   `;
 
   view.querySelectorAll('[data-new]').forEach((b) => { b.onclick = () => accountForm(null, b.dataset.new); });
