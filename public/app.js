@@ -93,7 +93,20 @@ const dayLabel = (d) => {
 };
 // Lê "1.000", "1.234,56", "12,5", "12.50", "R$ 10", "-45,90"… (ponto seguido de 3 dígitos = milhar)
 const parseMoney = (s) => parseAmount(s);
-const moneyInput = (c) => (c == null ? '' : (c / 100).toFixed(2).replace('.', ','));
+const moneyInput = (c) => (c == null ? '' : (c / 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+
+// Máscara de valor: os dígitos entram pela direita (1250 → 12,50; 123456 → 1.234,56).
+// data-money="neg" permite negativo: digitar "-" inverte o sinal.
+function maskMoney(el) {
+  el.addEventListener('input', () => {
+    const raw = el.value;
+    const neg = el.dataset.money === 'neg' && (raw.match(/-/g) || []).length % 2 === 1;
+    const digits = raw.replace(/\D/g, '').replace(/^0+/, '').slice(0, 15);
+    el.value = digits ? `${neg ? '-' : ''}${moneyInput(Number(digits))}` : (neg ? '-' : '');
+    const end = el.value.length;
+    try { el.setSelectionRange(end, end); } catch { /* alguns tipos de campo não aceitam */ }
+  });
+}
 const initial = (name) => esc(((name || '').match(/\p{L}|\p{N}/u) || ['?'])[0].toUpperCase());
 const accColor = (a) => a?.color || (a?.kind === 'card' ? '#8430ce' : '#0f9d58');
 
@@ -232,6 +245,7 @@ function invoiceOptions(center, selected) {
 
 function openModal(html, onReady) {
   modal.innerHTML = html;
+  modal.querySelectorAll('input[data-money]').forEach(maskMoney);
   modal.showModal();
   onReady?.(modal);
   const first = modal.querySelector('[autofocus]');
@@ -671,11 +685,11 @@ async function txForm(tx = null, preset = {}) {
         <button type="button" data-v="in">Receita</button>
       </div>
       <label id="t-amount-label">Valor${tx?.installments ? ' desta parcela' : ''}</label>
-      <input class="amount-input" id="t-amount" inputmode="decimal" placeholder="0,00" value="${moneyInput(v.foreign_amount ?? v.amount)}" autofocus required>
+      <input class="amount-input" id="t-amount" inputmode="numeric" data-money="pos" placeholder="0,00" value="${moneyInput(v.foreign_amount ?? v.amount)}" autofocus required>
       <div id="t-cur-box" hidden><label>Moeda</label>${curSeg('t-cur', v.currency || 'BRL')}</div>
       <div class="grid2" id="t-fx-box" hidden>
         <div><label id="t-rate-label">Taxa de câmbio</label><input id="t-rate" inputmode="decimal" placeholder="ex.: 6,18" value="${rateInput(v.fx_rate)}"></div>
-        <div><label>Valor em R$</label><input id="t-brl" inputmode="decimal" placeholder="0,00" value="${v.foreign_amount != null ? moneyInput(v.amount) : ''}"></div>
+        <div><label>Valor em R$</label><input id="t-brl" inputmode="numeric" data-money="pos" placeholder="0,00" value="${v.foreign_amount != null ? moneyInput(v.amount) : ''}"></div>
       </div>
       <label>Descrição</label>
       <input id="t-desc" value="${esc(v.description)}" maxlength="120" required placeholder="Ex.: Mercado">
@@ -853,7 +867,7 @@ async function transferForm(preset = {}) {
     <form id="trf">
       <h3>${isPay ? 'Pagar fatura' : 'Transferência'}</h3>
       <label>Valor em R$</label>
-      <input class="amount-input" id="r-amount" inputmode="decimal" placeholder="0,00" value="${moneyInput(preset.amount)}" autofocus required>
+      <input class="amount-input" id="r-amount" inputmode="numeric" data-money="pos" placeholder="0,00" value="${moneyInput(preset.amount)}" autofocus required>
       <div class="grid2">
         <div><label>De</label><select id="r-from">${accountOptions(accounts, fromId, { includeCards: false })}</select></div>
         <div><label>Para</label><select id="r-to">${accountOptions(accounts, toId)}</select></div>
@@ -863,8 +877,8 @@ async function transferForm(preset = {}) {
         <div id="r-to-cur-box"><label>Entra no saldo em</label>${curSeg('r-to-cur')}</div>
       </div>
       <div class="grid2" id="r-fx-box" hidden>
-        <div id="r-from-fx"><label id="r-from-fx-label"></label><input id="r-from-f" inputmode="decimal" placeholder="0,00"></div>
-        <div id="r-to-fx"><label id="r-to-fx-label"></label><input id="r-to-f" inputmode="decimal" placeholder="0,00"></div>
+        <div id="r-from-fx"><label id="r-from-fx-label"></label><input id="r-from-f" inputmode="numeric" data-money="pos" placeholder="0,00"></div>
+        <div id="r-to-fx"><label id="r-to-fx-label"></label><input id="r-to-f" inputmode="numeric" data-money="pos" placeholder="0,00"></div>
       </div>
       <div class="hint" id="r-fx-hint"></div>
       <div id="r-card-box"><label>Fatura</label><select id="r-inv"></select></div>
@@ -945,12 +959,12 @@ function exchangeForm(acc) {
       <h3>Converter moeda</h3>
       <p class="hint" style="margin-top:0">${esc(acc.name)}: troca saldo de uma moeda por outra. Não conta como receita nem despesa.</p>
       <label>De</label>${curSeg('ex-from', 'BRL')}
-      <input class="amount-input" id="ex-from-v" inputmode="decimal" placeholder="0,00" style="margin-top:8px" autofocus required>
+      <input class="amount-input" id="ex-from-v" inputmode="numeric" data-money="pos" placeholder="0,00" style="margin-top:8px" autofocus required>
       <label>Para</label>${curSeg('ex-to', 'EUR')}
-      <input class="amount-input" id="ex-to-v" inputmode="decimal" placeholder="0,00" style="margin-top:8px" required>
+      <input class="amount-input" id="ex-to-v" inputmode="numeric" data-money="pos" placeholder="0,00" style="margin-top:8px" required>
       <div id="ex-brl-box" hidden>
         <label>Valor em R$ (opcional)</label>
-        <input id="ex-brl" inputmode="decimal" placeholder="usa o custo médio do saldo de origem">
+        <input id="ex-brl" inputmode="numeric" data-money="pos" placeholder="0,00 (vazio = custo médio)">
       </div>
       <div class="hint" id="ex-rate"></div>
       <div class="grid2">
@@ -1014,7 +1028,7 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
       <input id="a-name" value="${esc(acc?.name)}" maxlength="60" required placeholder="${isCard ? 'Ex.: Nubank Visa' : 'Ex.: Itaú'}" autofocus>
       ${isCard ? `
         <label>Limite (opcional)</label>
-        <input id="a-limit" inputmode="decimal" placeholder="0,00" value="${moneyInput(acc?.credit_limit)}">
+        <input id="a-limit" inputmode="numeric" data-money="pos" placeholder="0,00" value="${moneyInput(acc?.credit_limit)}">
         <div class="grid2">
           <div><label>Dia de fechamento</label><input id="a-close" type="number" min="1" max="31" required value="${acc?.closing_day ?? ''}"></div>
           <div><label>Dia de vencimento</label><input id="a-due" type="number" min="1" max="31" required value="${acc?.due_day ?? ''}"></div>
@@ -1022,7 +1036,7 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
         <div class="hint">A fatura leva o nome do mês em que fecha. Compras a partir do dia de fechamento entram na fatura do mês seguinte.</div>
       ` : `
         <label id="a-init-label">Saldo inicial</label>
-        <input id="a-init" inputmode="decimal" placeholder="0,00" value="${moneyInput(acc?.initial_balance ?? null)}">
+        <input id="a-init" inputmode="decimal" data-money="neg" placeholder="0,00" value="${moneyInput(acc?.initial_balance ?? null)}">
         <div class="hint">Saldo da conta antes do primeiro lançamento que você vai registrar. Use "-" para negativo.</div>
         <label class="check" style="margin-top:14px"><input type="checkbox" id="a-multi" ${acc?.multi_currency ? 'checked' : ''}> Múltiplas moedas (Real, Euro e Dólar)</label>
         <div class="hint">Para contas como Wise ou Nomad: saldos separados em R$, € e US$, lançamentos em qualquer moeda e conversão entre elas.</div>
@@ -1032,9 +1046,9 @@ function accountForm(acc = null, kind = acc?.kind || 'bank') {
             return `<div class="init-fx">
               <div class="init-fx-title">Saldo inicial em ${CURRENCIES[cur].name} (${curSym(cur)})</div>
               <div class="grid3">
-                <div><label>Valor em ${curSym(cur)}</label><input id="a-${cur}-f" inputmode="decimal" placeholder="0,00" value="${i ? moneyInput(i.amount) : ''}"></div>
+                <div><label>Valor em ${curSym(cur)}</label><input id="a-${cur}-f" inputmode="decimal" data-money="neg" placeholder="0,00" value="${i ? moneyInput(i.amount) : ''}"></div>
                 <div><label>Taxa</label><input id="a-${cur}-rate" inputmode="decimal" placeholder="ex.: ${cur === 'EUR' ? '6,20' : '5,40'}" value="${i?.amount ? rateInput(i.brl / i.amount) : ''}"></div>
-                <div><label>Em R$</label><input id="a-${cur}-brl" inputmode="decimal" placeholder="0,00" value="${i ? moneyInput(i.brl) : ''}"></div>
+                <div><label>Em R$</label><input id="a-${cur}-brl" inputmode="decimal" data-money="neg" placeholder="0,00" value="${i ? moneyInput(i.brl) : ''}"></div>
               </div>
             </div>`;
           }).join('')}
