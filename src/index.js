@@ -1008,7 +1008,8 @@ async function undoImport(env, id) {
 // e as internas não podem ser consultadas nem alteradas por aqui.
 
 const SQL_MAX_ROWS = 2000;
-const WRITE_WORDS = /\b(insert|update|delete|replace|upsert|drop|alter|create|attach|detach|vacuum|reindex|analyze)\b/i;
+// "replace" sozinho é a função replace(); só conta como escrita em REPLACE INTO / INSERT OR REPLACE
+const WRITE_WORDS = /\b(insert|update|delete|drop|alter|create|attach|detach|vacuum|reindex|analyze)\b|\breplace\s+into\b|^\s*replace\b/i;
 const HIDDEN_TABLES = /\b(auth|sessions)\b/i;
 const INTERNAL_TABLES = /\b(d1_migrations|sqlite_\w+|_cf_\w+)\b/i;
 

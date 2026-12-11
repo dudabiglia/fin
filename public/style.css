@@ -442,3 +442,6 @@ body.page-queries .fab { display: none; }
 .hq-more { margin-top: 8px; }
 .q-home-tag { display: inline-flex; opacity: .65; }
 .q-home-tag i { color: inherit !important; font-size: 13px; }
+.hq-stats { display: flex; flex-wrap: wrap; gap: 14px 32px; }
+.hq-stat { min-width: 0; }
+.hq-stat .hq-big { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

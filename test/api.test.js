@@ -415,6 +415,10 @@ test('queries (SQL livre)', async () => {
   // escrita disfarçada dentro de WITH também pede confirmação
   assert.equal((await api('POST', '/api/sql', { sql: 'with x as (select 1) delete from notes' })).needs_confirmation, true);
   assert.equal((await api('POST', '/api/sql', { sql: 'pragma foreign_keys = off' })).needs_confirmation, true);
+  // a função replace() é leitura; REPLACE INTO é escrita
+  assert.equal((await api('POST', '/api/sql', { sql: "select replace(printf('%.2f', 12.5), '.', ',') as v" })).rows[0][0], '12,50');
+  assert.equal((await api('POST', '/api/sql', { sql: "replace into notes (id, content) values (99, 'x')" })).needs_confirmation, true);
+  assert.equal((await api('POST', '/api/sql', { sql: "insert or replace into notes (id, content) values (99, 'x')" })).needs_confirmation, true);
   // palavras de escrita dentro de strings ou comentários não contam
   assert.equal((await api('POST', '/api/sql', { sql: "select 'delete from x' as a -- drop table y\n" })).read, true);
   // RETURNING devolve linhas

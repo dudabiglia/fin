@@ -361,8 +361,11 @@ const fmtHome = (v) => {
 
 function homeResultHtml(res, id) {
   if (!res.columns.length || !res.rows.length) return '<div class="hint">Nenhum resultado</div>';
-  if (res.columns.length === 1 && res.rows.length === 1) {
-    return `<div class="hq-big">${fmtHome(res.rows[0][0])}</div><div class="hint">${esc(res.columns[0])}</div>`;
+  // uma linha só (até 4 colunas): cada coluna vira um número em destaque, com o nome embaixo
+  if (res.rows.length === 1 && res.columns.length <= 4) {
+    return `<div class="hq-stats">${res.columns.map((c, i) => `
+      <div class="hq-stat"><div class="hq-big">${fmtHome(res.rows[0][i])}</div><div class="hint">${esc(c)}</div></div>`).join('')}
+    </div>`;
   }
   const rows = res.rows.slice(0, HOME_ROWS);
   const more = res.row_count - rows.length;
