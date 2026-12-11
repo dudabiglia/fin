@@ -1,6 +1,6 @@
 // fin — importação de lançamentos a partir de CSV
-// Formato fixo: o arquivo deve ter exatamente as colunas date, description, category, amount e
-// account_id (em qualquer ordem). Cada uma vai para o campo correspondente de transactions.
+// Formato fixo: colunas date, description, category, amount e account_id. Com cabeçalho, em
+// qualquer ordem; sem cabeçalho, nessa ordem. Cada uma vai para o campo correspondente de transactions.
 // O arquivo é lido e validado no navegador; o servidor valida de novo e grava.
 
 let d; // dependências vindas do app.js
@@ -66,8 +66,14 @@ export function mergeSplitDecimals(rows) {
 }
 
 // ───────── interpretação dos valores ─────────
+// data local de hoje (aaaa-mm-dd)
+export function todayISO(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 export function parseDate(s) {
   s = String(s ?? '').trim();
+  if (/^(today|hoje)$/i.test(s)) return todayISO();
   let y, m, dd;
   let r;
   if ((r = s.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/))) [, y, m, dd] = r;
@@ -110,7 +116,7 @@ export function parseAmount(s) {
 // ───────── formato do arquivo ─────────
 // coluna do CSV → campo da tabela transactions
 export const COLUMNS = [
-  ['date', 'date', 'data do lançamento: aaaa-mm-dd ou dd/mm/aaaa'],
+  ['date', 'date', 'data: aaaa-mm-dd, dd/mm/aaaa ou today'],
   ['description', 'description', 'descrição (obrigatória)'],
   ['category', 'category', 'categoria (pode ficar vazia)'],
   ['amount', 'amount', 'valor em reais; negativo = saída, positivo = entrada'],
@@ -118,9 +124,14 @@ export const COLUMNS = [
 ];
 const NAMES = COLUMNS.map(([c]) => c);
 
-// O cabeçalho precisa ter exatamente essas colunas, sem faltar nem sobrar.
+// O cabeçalho é opcional. Se a primeira linha não tem nenhum nome de coluna conhecido,
+// o CSV é lido sem cabeçalho, com as colunas na ordem de COLUMNS.
+// Se tem cabeçalho, ele precisa ter exatamente essas colunas, sem faltar nem sobrar.
 export function validateHeader(header) {
   const cols = header.map((h) => String(h ?? '').trim().toLowerCase());
+  if (!cols.some((c) => NAMES.includes(c))) {
+    return { ok: true, headerless: true, problems: [], index: Object.fromEntries(NAMES.map((c, i) => [c, i])) };
+  }
   const missing = NAMES.filter((c) => !cols.includes(c));
   const extra = cols.filter((c) => !NAMES.includes(c));
   const repeated = [...new Set(cols.filter((c, i) => cols.indexOf(c) !== i))];
@@ -131,13 +142,13 @@ export function validateHeader(header) {
   return { ok: !problems.length, problems, index: Object.fromEntries(NAMES.map((c) => [c, cols.indexOf(c)])) };
 }
 
-export function buildRows(data, index, accounts, signMode = 'neg-out') {
+export function buildRows(data, index, accounts, signMode = 'neg-out', headerless = false) {
   const byId = new Map(accounts.map((a) => [a.id, a]));
-  const width = data[0].length;
+  const width = headerless ? NAMES.length : data[0].length;
   const rows = [];
   const errors = [];
-  data.slice(1).forEach((cells, i) => {
-    const line = i + 2;
+  data.slice(headerless ? 0 : 1).forEach((cells, i) => {
+    const line = i + (headerless ? 1 : 2);
     const get = (c) => String(cells[index[c]] ?? '').trim();
     try {
       if (cells.length !== width) throw new Error(`${cells.length} colunas (esperado ${width}). Se o valor usa vírgula decimal, use ; como separador ou coloque o valor entre aspas`);
@@ -198,7 +209,7 @@ export async function openImport() {
   d.openModal(`
     <form id="imf" class="import-form">
       <h3>Importar CSV</h3>
-      <p class="hint" style="margin-top:0">O CSV deve ter <b>exatamente</b> estas colunas, sem outras:
+      <p class="hint" style="margin-top:0">O CSV deve ter <b>exatamente</b> estas colunas, nesta ordem se não houver cabeçalho:
         <button type="button" class="link" id="im-tpl">Baixar modelo</button></p>
       <table class="im-cols"><tbody>${COLUMNS.map(([c, f, desc]) => `
         <tr><td><code>${c}</code></td><td>→ <code>${f}</code></td><td class="muted">${d.esc(desc)}</td></tr>`).join('')}
@@ -244,7 +255,7 @@ export async function openImport() {
         </div>`;
         return;
       }
-      built = buildRows(state.data, state.check.index, accounts, state.signMode);
+      built = buildRows(state.data, state.check.index, accounts, state.signMode, state.check.headerless);
       const { rows, errors } = built;
       const inc = rows.filter((r) => r.type === 'in').reduce((s, r) => s + r.amount, 0);
       const out = rows.filter((r) => r.type === 'out').reduce((s, r) => s + r.amount, 0);
@@ -257,6 +268,7 @@ export async function openImport() {
             </select></div>
         </div>
         <label class="check" style="margin-top:10px"><input type="checkbox" id="im-dup" ${state.skipDup ? 'checked' : ''}> Pular lançamentos que já existem (mesma conta, data, valor e descrição)</label>
+        ${state.check.headerless ? `<p class="hint" style="margin:8px 0 0">Sem cabeçalho: colunas lidas na ordem <code>${NAMES.join(', ')}</code>.</p>` : ''}
         <div class="im-sum">
           <div><b>${rows.length}</b> lançamento${rows.length === 1 ? '' : 's'} pronto${rows.length === 1 ? '' : 's'}${errors.length ? ` · <span class="out"><b>${errors.length}</b> com erro</span>` : ''}</div>
           <div><span class="in">+ ${d.money(inc)}</span> · <span class="out">− ${d.money(out)}</span></div>
@@ -296,7 +308,7 @@ export async function openImport() {
         if (delim === ',') data = mergeSplitDecimals(data);
         state.data = data;
         state.check = validateHeader(data[0]);
-        if (state.check.ok && data.length < 2) throw new Error(`o ${source} só tem o cabeçalho`);
+        if (state.check.ok && !state.check.headerless && data.length < 2) throw new Error(`o ${source} só tem o cabeçalho`);
         paint();
       } catch (err) {
         if (seq !== loadSeq) return;

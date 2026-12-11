@@ -477,3 +477,20 @@ test('queries favoritas', async () => {
   await assert.rejects(api('DELETE', `/api/saved-queries/${a.id}`), (e) => e.status === 404);
   assert.equal((await api('GET', '/api/saved-queries')).length, 2);
 });
+
+test('CSV sem cabeçalho e data "today"', async () => {
+  const { parseCSV, validateHeader, buildRows, todayISO } = await import('../public/import.js');
+  const acc = [{ id: 1, name: 'Itaú', kind: 'bank' }];
+  const run = (txt) => { const d = parseCSV(txt); const c = validateHeader(d[0]); return { c, b: buildRows(d, c.index, acc, 'neg-out', c.headerless) }; };
+  let { c, b } = run('today,Padaria,Alimentação,-12.50,1\n2026-12-02,Salário,,5000,1');
+  assert.equal(c.headerless, true);
+  assert.deepEqual(b.rows.map((r) => [r.line, r.date, r.type, r.amount]), [[1, todayISO(), 'out', 1250], [2, '2026-12-02', 'in', 500000]]);
+  ({ c, b } = run('date,description,category,amount,account_id\nToday,Mercado,,-9.90,1'));
+  assert.equal(!!c.headerless, false);
+  assert.equal(b.rows[0].date, todayISO());
+  assert.equal(b.rows[0].line, 2);
+  ({ c } = run('date,description\n2026-12-01,x'));
+  assert.equal(c.ok, false);
+  ({ b } = run('2026-12-01,x,-3,1'));
+  assert.equal(b.errors.length, 1);
+});
