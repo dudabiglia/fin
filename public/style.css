@@ -445,3 +445,53 @@ body.page-queries .fab { display: none; }
 .hq-stats { display: flex; flex-wrap: wrap; gap: 14px 32px; }
 .hq-stat { min-width: 0; }
 .hq-stat .hq-big { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ───── Início compacta ───── */
+body.page-home .page-head { margin-bottom: 6px; min-height: 0; }
+body.page-home .page-head h1 { font-size: 22px; }
+body.page-home .page-head .title-ic { font-size: 24px; }
+.home-grid .card { padding: 10px 14px; margin-bottom: 10px; }
+.home-grid .card h2 { font-size: 13.5px; margin-bottom: 4px; }
+.home-grid .hero {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px;
+  text-align: left; padding: 10px 14px;
+}
+.home-grid .hero .label { font-size: 13px; }
+.home-grid .hero .big { font-size: 24px; order: 2; }
+.home-grid .hero .sub { flex-basis: 100%; order: 3; margin-top: 0; font-size: 12px; }
+.home-grid .row { padding: 6px 0; gap: 10px; }
+.home-grid .row .dot { width: 26px; height: 26px; font-size: 12px; }
+.home-grid .row .t { font-size: 14.5px; line-height: 1.25; }
+.home-grid .row .s { font-size: 12px; line-height: 1.25; }
+.home-grid .row .v { font-size: 14.5px; }
+.home-grid .row .v small { font-size: 11.5px; }
+.home-grid .empty { padding: 8px; font-size: 14px; }
+.home-grid .stats { gap: 8px; }
+.home-grid .stats > div { padding: 6px 10px; }
+.home-grid .stats .k { font-size: 11.5px; }
+.home-grid .stats .n { font-size: 16px; }
+.home-grid .cat-list { margin-top: 6px; }
+.home-grid .month-card .row { padding: 4px 0; }
+.home-grid .month-card .row .t { font-size: 13.5px; }
+.home-grid .month-card .row .v { font-size: 13.5px; font-weight: 600; }
+.home-grid .bar { height: 4px; margin-top: 3px; }
+/* categorias do mês numa linha: nome | barra | valor */
+.home-grid .month-card .row .main { display: flex; align-items: center; gap: 10px; }
+.home-grid .month-card .row .main .t { flex: 0 0 38%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.home-grid .month-card .row .main .bar { flex: 1; margin-top: 0; }
+.home-grid .hq-big { font-size: 22px; }
+.home-grid .hq-stats { gap: 8px 24px; }
+.home-grid .hq-table { font-size: 13px; }
+.home-grid .hq-table th { padding: 2px 6px; }
+.home-grid .hq-table td { padding: 4px 6px; }
+.home-grid .hq-more { margin-top: 4px; }
+body.page-home footer.foot { margin-top: 0; }
+
+/* PC: Início mais larga, em duas colunas */
+@media (min-width: 1000px) {
+  body.page-home main { max-width: 1180px; }
+  .home-grid { columns: 2; column-gap: 12px; }
+  .home-grid #home-queries { display: contents; }
+  .home-grid .card { break-inside: avoid; display: inline-block; width: 100%; }
+  .home-grid > .hero { column-span: all; display: flex; }
+}

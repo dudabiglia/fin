@@ -341,6 +341,7 @@ async function render() {
   let m;
   state.ctx = {};
   document.body.classList.toggle('page-queries', path === '/queries');
+  document.body.classList.toggle('page-home', !/^\/(conta|cartao)\/|^\/(lancamentos|queries)$/.test(path));
   try {
     if ((m = path.match(/^\/conta\/(\d+)$/))) await bankView(id, Number(m[1]), q);
     else if ((m = path.match(/^\/cartao\/(\d+)$/))) await cardView(id, Number(m[1]), q);
@@ -439,11 +440,12 @@ async function homeView(id) {
     </a>`).join('');
 
   view.innerHTML = `
+    <div class="home-grid">
     <div class="card hero">
       <div class="label">Saldo atual em contas</div>
       <div class="big ${s.total_balance < 0 ? 'out' : ''}">${money(s.total_balance)}</div>
       ${s.total_projected !== s.total_balance ? `<div class="sub">Previsto até o fim dos lançamentos: ${money(s.total_projected)}</div>` : ''}
-      ${fxTotals.length ? `<div class="sub">Em moeda estrangeira: ${fxTotals.join(' · ')} <span class="muted">(já incluídos acima em R$, pelo câmbio de cada lançamento)</span></div>` : ''}
+      ${fxTotals.length ? `<div class="sub" title="Já incluídos no saldo em R$, pelo câmbio de cada lançamento">Inclui ${fxTotals.join(' · ')} em moeda estrangeira</div>` : ''}
     </div>
 
     <div class="card">
@@ -456,13 +458,13 @@ async function homeView(id) {
       ${cardRows || '<div class="empty">Nenhum cartão cadastrado</div>'}
     </div>
 
-    <div class="card">
+    <div class="card month-card">
       <h2>${esc(cap(monthLabel(s.month)))}</h2>
       <div class="stats">
         <div><div class="k">Receitas</div><div class="n in">${money(s.income)}</div></div>
         <div><div class="k">Despesas</div><div class="n out">${money(s.expense)}</div></div>
       </div>
-      ${s.top_categories.length ? `<div style="margin-top:12px">${s.top_categories.map((c) => `
+      ${s.top_categories.length ? `<div class="cat-list">${s.top_categories.map((c) => `
         <a class="row click" href="#/lancamentos" data-cat="${esc(c.name)}">
           <div class="main"><div class="t">${esc(c.name)}</div><div class="bar"><i style="width:${(c.total / maxCat) * 100}%"></i></div></div>
           <div class="v">${money(c.total)}</div>
@@ -476,6 +478,7 @@ async function homeView(id) {
         <div class="dot" style="background:#9aa0a6">${initial(a.name)}</div>
         <div class="main"><div class="t">${esc(a.name)}</div></div>
         <div class="v muted">${a.kind === 'bank' ? money(a.balance) : ''}</div></a>`).join('')}</div>` : ''}
+    </div>
 
     <footer class="foot"><a href="/api/export" download="financas-backup.json">Baixar backup (JSON)</a></footer>
   `;
