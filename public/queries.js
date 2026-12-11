@@ -111,11 +111,13 @@ export async function renderQueries(view) {
           <textarea id="q-sql" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-label="Instrução SQL">${esc(draft)}</textarea>
           <div class="q-bar">
             <button class="btn small" id="q-run">${d.icon('play')} Executar</button>
+            <button class="btn small ghost" id="q-save" title="Salvar como favorita">${d.icon('star')} Salvar</button>
             <select id="q-examples" aria-label="Exemplos"><option value="">Exemplos…</option>${EXAMPLES.map(([t], i) => `<option value="${i}">${esc(t)}</option>`).join('')}</select>
             <select id="q-history" aria-label="Histórico"></select>
             <span class="spacer"></span>
             <span class="hint q-kbd">Ctrl/⌘ + Enter</span>
           </div>
+          <div class="q-favs" id="q-favs"></div>
         </div>
         <div id="q-result"></div>
       </section>
@@ -135,7 +137,99 @@ export async function renderQueries(view) {
   fillHistory();
 
   const saveDraft = () => { try { localStorage.setItem(DRAFT_KEY, ta.value); } catch { /* ok */ } };
-  ta.addEventListener('input', saveDraft);
+  ta.addEventListener('input', () => { saveDraft(); paintSaveBtn(); });
+
+  // ───── favoritas (salvas no banco: iguais em todos os aparelhos) ─────
+  let favs = [];
+  let currentFav = null;   // id da favorita carregada no editor
+  const fav = () => favs.find((f) => f.id === currentFav) || null;
+  const modified = () => !!fav() && ta.value.trim() !== fav().sql;
+  function paintSaveBtn() {
+    const btn = view.querySelector('#q-save');
+    if (!btn) return;
+    const f = fav();
+    btn.innerHTML = f && !modified() ? `${d.icon('star')} ${esc(f.name.length > 18 ? `${f.name.slice(0, 18)}…` : f.name)}`
+      : f ? `${d.icon('star')} Salvar alterações` : `${d.icon('star')} Salvar`;
+    btn.classList.toggle('q-fav-on', !!f);
+    view.querySelectorAll('.q-fav').forEach((c) => c.classList.toggle('on', Number(c.dataset.fav) === currentFav));
+  }
+  function paintFavs() {
+    const box = view.querySelector('#q-favs');
+    if (!box) return;
+    box.innerHTML = favs.length
+      ? favs.map((f) => `<button class="q-fav" data-fav="${f.id}" title="${esc(oneLine(f.sql, 200))}">${d.icon('star')} ${esc(f.name)}</button>`).join('')
+      : '<span class="hint">Salve consultas com <b>Salvar</b> para acessá-las aqui, em qualquer aparelho.</span>';
+    box.querySelectorAll('[data-fav]').forEach((b) => {
+      b.onclick = () => {
+        const f = favs.find((x) => x.id === Number(b.dataset.fav));
+        if (!f) return;
+        currentFav = f.id;
+        setSql(f.sql, true);
+        paintSaveBtn();
+      };
+    });
+    paintSaveBtn();
+  }
+  async function loadFavs() {
+    try { favs = await d.api('/api/saved-queries'); } catch (e) { favs = []; d.toast(e.message, true); }
+    if (currentFav && !fav()) currentFav = null;
+    paintFavs();
+  }
+
+  function openSaveDialog() {
+    const sql = ta.value.trim();
+    if (!sql) return d.toast('Escreva uma query antes de salvar', true);
+    const f = fav();
+    d.openModal(`
+      <form id="qsf">
+        <h3>${f ? 'Favorita' : 'Salvar como favorita'}</h3>
+        <label for="qs-name">Nome</label>
+        <input id="qs-name" maxlength="60" required value="${esc(f ? f.name : '')}" placeholder="Ex.: Gastos por categoria" autofocus>
+        ${f ? `<p class="hint">${modified() ? 'A query no editor tem alterações em relação à favorita salva.' : 'A query no editor é igual à salva.'}</p>` : ''}
+        <pre class="qs-preview">${esc(sql)}</pre>
+        <div class="actions">
+          ${f ? '<button type="button" class="btn danger" id="qs-del">Excluir</button>' : ''}
+          <span class="spacer"></span>
+          ${f ? '<button type="button" class="btn ghost" id="qs-new">Salvar como nova</button>' : '<button type="button" class="btn ghost" id="qs-cancel">Cancelar</button>'}
+          <button class="btn" type="submit">${f ? 'Atualizar' : 'Salvar'}</button>
+        </div>
+      </form>`, (modal) => {
+      const name = () => modal.querySelector('#qs-name').value.trim();
+      const done = async (saved, msg) => {
+        modal.close();
+        if (saved) currentFav = saved.id;
+        await loadFavs();
+        d.toast(msg);
+      };
+      const create = async () => {
+        if (!name()) return d.toast('Dê um nome para a favorita', true);
+        try { await done(await d.api('/api/saved-queries', { method: 'POST', body: { name: name(), sql } }), 'Favorita salva'); }
+        catch (e) { d.toast(e.message, true); }
+      };
+      modal.querySelector('#qsf').onsubmit = async (e) => {
+        e.preventDefault();
+        if (!f) return create();
+        if (!name()) return d.toast('Dê um nome para a favorita', true);
+        try { await done(await d.api(`/api/saved-queries/${f.id}`, { method: 'PUT', body: { name: name(), sql } }), 'Favorita atualizada'); }
+        catch (err) { d.toast(err.message, true); }
+      };
+      modal.querySelector('#qs-cancel')?.addEventListener('click', () => modal.close());
+      modal.querySelector('#qs-new')?.addEventListener('click', () => {
+        if (f && name() === f.name) modal.querySelector('#qs-name').value = `${f.name} (cópia)`;
+        create();
+      });
+      modal.querySelector('#qs-del')?.addEventListener('click', async () => {
+        if (!await d.ask(`Excluir a favorita "${f.name}"?`)) return;
+        try {
+          await d.api(`/api/saved-queries/${f.id}`, { method: 'DELETE' });
+          currentFav = null;
+          modal.close();
+          await loadFavs();
+          d.toast('Favorita excluída');
+        } catch (e) { d.toast(e.message, true); }
+      });
+    });
+  }
   ta.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); run(); }
     else if (e.key === 'Tab' && !e.shiftKey) {
@@ -147,11 +241,11 @@ export async function renderQueries(view) {
   const setSql = (sql, go = false) => { ta.value = sql; saveDraft(); ta.focus(); if (go) run(); };
 
   view.querySelector('#q-examples').onchange = (e) => {
-    if (e.target.value !== '') setSql(EXAMPLES[Number(e.target.value)][1], true);
+    if (e.target.value !== '') { currentFav = null; setSql(EXAMPLES[Number(e.target.value)][1], true); paintSaveBtn(); }
     e.target.value = '';
   };
   histSel.onchange = (e) => {
-    if (e.target.value !== '') setSql(history()[Number(e.target.value)]);
+    if (e.target.value !== '') { currentFav = null; setSql(history()[Number(e.target.value)]); paintSaveBtn(); }
     e.target.value = '';
   };
 
@@ -188,6 +282,8 @@ export async function renderQueries(view) {
     }
   }
   view.querySelector('#q-run').onclick = () => run();
+  view.querySelector('#q-save').onclick = openSaveDialog;
+  loadFavs();
 
   function showResult(res) {
     const info = [];
@@ -231,7 +327,7 @@ export async function renderQueries(view) {
           <span class="q-type">${esc(c.type || '')}${c.pk ? ' · PK' : ''}</span></li>`).join('')}</ul>
       </details>`).join('') || '<div class="hint">Nenhuma tabela</div>';
     box.querySelectorAll('[data-peek]').forEach((b) => {
-      b.onclick = (e) => { e.preventDefault(); setSql(`select * from ${b.dataset.peek} limit 100`, true); };
+      b.onclick = (e) => { e.preventDefault(); currentFav = null; setSql(`select * from ${b.dataset.peek} limit 100`, true); paintSaveBtn(); };
     });
     box.querySelectorAll('[data-col]').forEach((b) => {
       b.onclick = () => { ta.focus(); ta.setRangeText(b.dataset.col, ta.selectionStart, ta.selectionEnd, 'end'); saveDraft(); };

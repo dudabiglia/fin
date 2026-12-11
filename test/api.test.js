@@ -443,3 +443,27 @@ test('queries (SQL livre)', async () => {
   assert.ok(tx.columns.some((c) => c.name === 'amount' && c.type === 'INTEGER'));
   assert.equal(tx.columns.find((c) => c.name === 'id').pk, true);
 });
+
+test('queries favoritas', async () => {
+  const env = { DB: createD1(MIG) };
+  const api = client(env);
+  await assert.rejects(api('GET', '/api/saved-queries'), (e) => e.status === 401);
+  await api('POST', '/api/auth/setup', { password: 'minha-senha-123' });
+  assert.deepEqual(await api('GET', '/api/saved-queries'), []);
+  const a = await api('POST', '/api/saved-queries', { name: 'Gastos do mês', sql: ' select 1 ' });
+  assert.equal(a.sql, 'select 1');
+  await api('POST', '/api/saved-queries', { name: 'Anual', sql: 'select 2' });
+  assert.deepEqual((await api('GET', '/api/saved-queries')).map((q) => q.name), ['Anual', 'Gastos do mês']);
+  const u = await api('PUT', `/api/saved-queries/${a.id}`, { sql: 'select 3' });
+  assert.equal(u.name, 'Gastos do mês');
+  assert.equal(u.sql, 'select 3');
+  assert.equal((await api('PUT', `/api/saved-queries/${a.id}`, { name: 'Mês' })).sql, 'select 3');
+  await assert.rejects(api('POST', '/api/saved-queries', { name: '', sql: 'select 1' }), /Nome/);
+  await assert.rejects(api('POST', '/api/saved-queries', { name: 'x', sql: '  ' }), /vazia/);
+  assert.equal((await api('GET', '/api/export')).saved_queries.length, 2);
+  // a tabela aparece no painel de tabelas e pode ser consultada
+  assert.ok((await api('GET', '/api/sql/schema')).some((t) => t.name === 'saved_queries'));
+  await api('DELETE', `/api/saved-queries/${a.id}`);
+  await assert.rejects(api('DELETE', `/api/saved-queries/${a.id}`), (e) => e.status === 404);
+  assert.equal((await api('GET', '/api/saved-queries')).length, 1);
+});

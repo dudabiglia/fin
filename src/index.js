@@ -271,6 +271,12 @@ async function route(request, env, url) {
   if (p === '/api/import' && m === 'POST') return await importTransactions(env, await readBody(request));
   if ((r = p.match(/^\/api\/imports\/([0-9a-f-]{36})$/)) && m === 'DELETE') return json(await undoImport(env, r[1]));
   if (p === '/api/sql' && m === 'POST') return json(await runSql(env, await readBody(request)));
+  if (p === '/api/saved-queries' && m === 'GET') return json(await listSavedQueries(env));
+  if (p === '/api/saved-queries' && m === 'POST') return json(await saveQuery(env, null, await readBody(request)), 201);
+  if ((r = p.match(/^\/api\/saved-queries\/(\d+)$/))) {
+    if (m === 'PUT') return json(await saveQuery(env, r[1], await readBody(request)));
+    if (m === 'DELETE') return json(await deleteSavedQuery(env, r[1]));
+  }
   if (p === '/api/sql/schema' && m === 'GET') return json(await sqlSchema(env));
   if (p === '/api/notes' && m === 'GET') return json(await listNotes(env));
   if (p === '/api/notes' && m === 'POST') return json(await saveNote(env, null, await readBody(request)), 201);
@@ -730,12 +736,15 @@ async function summary(env, url) {
 }
 
 async function exportAll(env) {
-  const [a, t, n] = await env.DB.batch([
+  const [a, t, n, q] = await env.DB.batch([
     env.DB.prepare('SELECT * FROM accounts ORDER BY id'),
     env.DB.prepare('SELECT * FROM transactions ORDER BY id'),
     env.DB.prepare('SELECT * FROM notes ORDER BY id'),
+    env.DB.prepare('SELECT * FROM saved_queries ORDER BY id'),
   ]);
-  return { exported_at: new Date().toISOString(), accounts: a.results, transactions: t.results, notes: n.results };
+  return {
+    exported_at: new Date().toISOString(), accounts: a.results, transactions: t.results, notes: n.results, saved_queries: q.results,
+  };
 }
 
 // ───────────────────────── post-its ─────────────────────────
@@ -1092,4 +1101,33 @@ async function sqlSchema(env) {
     name: t.name, type: t.type, rows: counts[i].results[0]?.n ?? null,
     columns: cols[i].results.map((c) => ({ name: c.name, type: c.type, pk: !!c.pk, notnull: !!c.notnull })),
   }));
+}
+
+// ───────────────────────── queries favoritas ─────────────────────────
+
+async function listSavedQueries(env) {
+  const { results } = await env.DB.prepare('SELECT * FROM saved_queries ORDER BY name COLLATE NOCASE, id').all();
+  return results;
+}
+
+async function saveQuery(env, id, b) {
+  const cur = id ? await env.DB.prepare('SELECT * FROM saved_queries WHERE id = ?').bind(Number(id)).first() : null;
+  if (id && !cur) throw new HttpError(404, 'Favorita não encontrada');
+  const name = str(b.name ?? cur?.name, 'Nome', { required: true, max: 60 });
+  const sql = String(b.sql ?? cur?.sql ?? '').trim();
+  req(sql, 'A query está vazia');
+  req(sql.length <= 20000, 'SQL muito longo');
+  if (cur) {
+    await env.DB.prepare("UPDATE saved_queries SET name = ?, sql = ?, updated_at = datetime('now') WHERE id = ?")
+      .bind(name, sql, cur.id).run();
+    return env.DB.prepare('SELECT * FROM saved_queries WHERE id = ?').bind(cur.id).first();
+  }
+  const res = await env.DB.prepare('INSERT INTO saved_queries (name, sql) VALUES (?, ?)').bind(name, sql).run();
+  return env.DB.prepare('SELECT * FROM saved_queries WHERE id = ?').bind(res.meta.last_row_id).first();
+}
+
+async function deleteSavedQuery(env, id) {
+  const r = await env.DB.prepare('DELETE FROM saved_queries WHERE id = ?').bind(Number(id)).run();
+  if (!r.meta.changes) throw new HttpError(404, 'Favorita não encontrada');
+  return { ok: true };
 }
