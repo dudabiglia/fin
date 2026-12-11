@@ -198,7 +198,7 @@ export async function openImport() {
   d.openModal(`
     <form id="imf" class="import-form">
       <h3>Importar CSV</h3>
-      <p class="hint" style="margin-top:0">O arquivo deve ter <b>exatamente</b> estas colunas, sem outras:
+      <p class="hint" style="margin-top:0">O CSV deve ter <b>exatamente</b> estas colunas, sem outras:
         <button type="button" class="link" id="im-tpl">Baixar modelo</button></p>
       <table class="im-cols"><tbody>${COLUMNS.map(([c, f, desc]) => `
         <tr><td><code>${c}</code></td><td>→ <code>${f}</code></td><td class="muted">${d.esc(desc)}</td></tr>`).join('')}
@@ -207,7 +207,13 @@ export async function openImport() {
         <div>${accounts.map((a) => `<span><code>${a.id}</code> ${d.esc(a.name)}${a.archived ? ' (arquivada)' : ''}</span>`).join('')}</div>
       </details>
       <label for="im-file">Arquivo</label>
-      <input type="file" id="im-file" accept=".csv,text/csv,.txt,text/plain">
+      <div class="im-file-row">
+        <input type="file" id="im-file" accept=".csv,text/csv,.txt,text/plain">
+        <button type="button" class="link" id="im-file-clear" hidden>Remover arquivo</button>
+      </div>
+      <label for="im-text">Ou cole o CSV aqui</label>
+      <textarea id="im-text" class="im-text" rows="5" spellcheck="false" placeholder="${NAMES.join(',')}&#10;2026-12-01,Mercado,Alimentação,-123.45,1"></textarea>
+      <p class="hint" id="im-text-note" hidden>Há um arquivo selecionado: ele tem prioridade sobre o texto colado.</p>
       <div id="im-body"></div>
       <div class="actions">
         <span class="spacer"></span>
@@ -231,7 +237,7 @@ export async function openImport() {
       if (!state.check.ok) {
         built = { rows: [], errors: [] };
         box.innerHTML = `<div class="im-errors im-header-error">
-          <b>As colunas do arquivo não estão no formato esperado.</b>
+          <b>As colunas do CSV não estão no formato esperado.</b>
           ${state.check.problems.map((p) => `<div>Colunas ${d.esc(p)}</div>`).join('')}
           <div>Encontradas: <code>${d.esc(state.data[0].join(', ') || '(nenhuma)')}</code></div>
           <div>Esperadas: <code>${NAMES.join(', ')}</code></div>
@@ -271,25 +277,39 @@ export async function openImport() {
       go.title = errors.length ? `As ${errors.length} linhas com erro serão ignoradas` : '';
     };
 
-    $('#im-file').onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
+    // Fonte do CSV: o arquivo tem prioridade; sem arquivo, usa o texto colado.
+    let loadSeq = 0;
+    const load = async () => {
+      const seq = ++loadSeq;
+      const file = $('#im-file').files[0];
+      const pasted = $('#im-text').value;
+      $('#im-file-clear').hidden = !file;
+      $('#im-text-note').hidden = !(file && pasted.trim());
+      const source = file ? 'arquivo' : 'texto';
       try {
-        const text = await readText(file);
+        const text = file ? await readText(file) : pasted;
+        if (seq !== loadSeq) return;
+        if (!text.trim()) { state.data = null; paint(); return; }
         const delim = detectDelimiter(text);
         let data = parseCSV(text, delim);
-        if (!data.length) throw new Error('Arquivo vazio');
+        if (!data.length) throw new Error(`${source} vazio`);
         if (delim === ',') data = mergeSplitDecimals(data);
         state.data = data;
         state.check = validateHeader(data[0]);
-        if (state.check.ok && data.length < 2) throw new Error('O arquivo só tem o cabeçalho');
+        if (state.check.ok && data.length < 2) throw new Error(`o ${source} só tem o cabeçalho`);
         paint();
       } catch (err) {
+        if (seq !== loadSeq) return;
         state.data = null;
         paint();
-        d.toast(`Não consegui ler o arquivo: ${err.message}`, true);
+        if (file) d.toast(`Não consegui ler o arquivo: ${err.message}`, true);
+        else $('#im-body').innerHTML = `<div class="im-errors">Não consegui ler o texto: ${d.esc(err.message)}</div>`;
       }
     };
+    let typing;
+    $('#im-file').onchange = load;
+    $('#im-text').oninput = () => { clearTimeout(typing); typing = setTimeout(load, 250); };
+    $('#im-file-clear').onclick = () => { $('#im-file').value = ''; load(); };
 
     $('#imf').onsubmit = async (e) => {
       e.preventDefault();

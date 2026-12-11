@@ -510,3 +510,8 @@ body.page-home footer.foot { margin-top: 0; }
   .home-grid .card { break-inside: avoid; display: inline-block; width: 100%; }
   .home-grid > .hero { column-span: all; display: flex; }
 }
+
+/* Importar CSV: arquivo ou texto colado */
+.im-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.im-file-row input[type=file] { flex: 1; min-width: 0; }
+.im-text { width: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.45; resize: vertical; min-height: 90px; white-space: pre; overflow-x: auto; }
