@@ -370,17 +370,29 @@ async function renderSidebar(path = parseHash().path) {
   const banks = active.filter((a) => a.kind === 'bank');
   const cards = active.filter((a) => a.kind === 'card');
   const link = (href, inner) => `<a class="sb-link${path === href.slice(1) ? ' active' : ''}" href="${href}">${inner}</a>`;
+  const item = (href, a, amount, negative) => link(href, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${negative ? ' out' : ''}">${amount}</span>`);
+  const banksTotal = banks.reduce((s, a) => s + a.balance, 0);
+  const cardsTotal = cards.reduce((s, a) => s + a.current_invoice_total, 0);
+  const section = (icon, title, total, totalTitle, kind, addLabel, itemsHtml, emptyText) => `
+    <section class="sb-section">
+      <div class="sb-head">
+        <i class="ph-light ph-${icon}" aria-hidden="true"></i><span class="sb-title">${title}</span>
+        <span class="sb-total${total < 0 || (kind === 'card' && total > 0) ? ' out' : ''}" title="${totalTitle}">${money(total)}</span>
+        <button class="sb-plus" data-sb-new="${kind}" title="${addLabel}" aria-label="${addLabel}"><i class="ph-light ph-plus" aria-hidden="true"></i></button>
+      </div>
+      <div class="sb-items">${itemsHtml || `<a class="sb-link sb-add" href="javascript:void 0" data-sb-new="${kind}">${emptyText}</a>`}</div>
+    </section>`;
   sidebar.innerHTML = `
     <a class="sb-brand" href="#/"><img src="/icons/logo-64.png" alt="" width="30" height="30">fin</a>
-    ${link('#/', '<i class="ph-light ph-house sb-ic" aria-hidden="true"></i><span class="nm">Início</span>')}
-    ${link('#/lancamentos', '<i class="ph-light ph-list-bullets sb-ic" aria-hidden="true"></i><span class="nm">Lançamentos</span>')}
-    ${link('#/queries', '<i class="ph-light ph-database sb-ic" aria-hidden="true"></i><span class="nm">Queries</span>')}
-    <div class="sb-sec"><i class="ph-light ph-bank" aria-hidden="true"></i>Contas</div>
-    ${banks.map((a) => link(`#/conta/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${a.balance < 0 ? ' out' : ''}">${money(a.balance)}</span>`)).join('')}
-    <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="bank"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Nova conta</a>
-    <div class="sb-sec"><i class="ph-light ph-credit-card" aria-hidden="true"></i>Cartões de crédito</div>
-    ${cards.map((a) => link(`#/cartao/${a.id}`, `<span class="sb-dot" style="background:${esc(accColor(a))}"></span><span class="nm">${esc(a.name)}</span><span class="amt${a.current_invoice_total > 0 ? ' out' : ''}">${money(a.current_invoice_total)}</span>`)).join('')}
-    <a class="sb-link sb-add" href="javascript:void 0" data-sb-new="card"><i class="ph-light ph-plus sb-ic" aria-hidden="true"></i>Novo cartão</a>
+    <nav class="sb-nav">
+      ${link('#/', '<i class="ph-light ph-house sb-ic" aria-hidden="true"></i><span class="nm">Início</span>')}
+      ${link('#/lancamentos', '<i class="ph-light ph-list-bullets sb-ic" aria-hidden="true"></i><span class="nm">Lançamentos</span>')}
+      ${link('#/queries', '<i class="ph-light ph-database sb-ic" aria-hidden="true"></i><span class="nm">Queries</span>')}
+    </nav>
+    ${section('bank', 'Contas', banksTotal, 'Saldo atual somado', 'bank', 'Nova conta',
+      banks.map((a) => item(`#/conta/${a.id}`, a, money(a.balance), a.balance < 0)).join(''), '+ Adicionar conta')}
+    ${section('credit-card', 'Cartões', cardsTotal, 'Faturas do mês somadas', 'card', 'Novo cartão',
+      cards.map((a) => item(`#/cartao/${a.id}`, a, money(a.current_invoice_total), a.current_invoice_total > 0)).join(''), '+ Adicionar cartão')}
     <div class="sb-foot">
       <a class="sb-link" href="#" data-sb-note><i class="ph-light ph-note-pencil sb-ic" aria-hidden="true"></i>Novo post-it</a>
       <a class="sb-link" href="#" data-sb-import><i class="ph-light ph-upload-simple sb-ic" aria-hidden="true"></i>Importar CSV</a>
